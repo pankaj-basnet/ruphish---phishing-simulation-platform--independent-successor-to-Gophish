@@ -24,7 +24,7 @@ Understand the changes you submit, explain their behavior, and verify the affect
 2. Make a focused change with tests appropriate to the affected behavior. Update affected user documentation or API references with the implementation, and preserve attribution for reused material.
 3. Use [validation](https://ruphish.com/docs/contributing/testing/validation-commands/) to choose and run checks for the changed guarantees. Report exact commands and outcomes, including ignored or unavailable checks. A documentation-only change needs relevant link/example checks, not a product build. Browser appearance and interaction review is manual.
 4. Review your diff for unrelated changes, generated output, credentials, and unintended behavior. Check that the implementation, tests, and documentation describe the same result.
-5. Submit a pull request explaining the concrete problem and resulting behavior. Link related issues and scope discussions where available, and include validation results and remaining limitations.
+5. Submit a pull request explaining the concrete problem and resulting behavior. Link related issues and scope discussions where available, and include validation results and remaining limitations. For an issue with acceptance criteria, state how each criterion is met and which tests cover it.
 
 Use commit messages and pull request titles in the form `type(scope): imperative summary`, such as `docs(api): explain campaign launch retries`. Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, and `revert`; scope is optional. Keep the scope meaningful and the description about the final change. The required [PR title workflow](.github/workflows/pr-title.yml) checks titles on PRs to main, including title edits.
 

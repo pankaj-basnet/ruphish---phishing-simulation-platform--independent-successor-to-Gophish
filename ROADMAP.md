@@ -16,13 +16,15 @@ See the [changelog](CHANGELOG.md) for the complete release summary, including de
 
 **Status: Proposed.** Improve preparing, scheduling, and running campaigns.
 
-- **Recurring campaigns:** Add recurrence, rotate paired email templates and landing pages between runs, and support recipient exclusions with launch authorization.
-- **Working-hour schedules:** Limit sending to configured weekdays and hours, with explicit time-zone and daylight-saving behavior.
-- **Pause and resume:** Pause campaign delivery and resume remaining work while preserving observations and delivery history.
-- **Scheduled completion:** Automatically complete campaigns at a chosen date and time while retaining results.
-- **Viewer role:** Add a built-in read-only role for shared resources, campaigns, and results, with consistent restrictions across the interface and API.
-- **Anonymous reporting:** Add a reporting mode that uses random recipient IDs instead of names and email addresses in results and exports. Define how identity mappings are handled; reporting remains pseudonymous where IDs can still be linked back to recipients.
-- **Group CSV export:** Export recipient groups as editable, reusable CSV files.
+Track the work in the [0.2.0 milestone](https://github.com/srothgan/ruphish/milestone/1). Each parent issue below contains scoped child issues with acceptance criteria and dependencies. Contributors can start with [unblocked implementation issues](https://github.com/srothgan/ruphish/issues?q=is%3Aissue%20is%3Aopen%20milestone%3A0.2.0%20label%3A%22help%20wanted%22) or join the linked design discussions; follow [Contributing](CONTRIBUTING.md) to agree implementation scope before starting.
+
+- **[Recurring campaigns](https://github.com/srothgan/ruphish/issues/110):** Add recurrence, rotate paired email templates and landing pages between runs, and support recipient exclusions with launch authorization.
+- **[Working-hour schedules](https://github.com/srothgan/ruphish/issues/109):** Limit sending to configured weekdays and hours, with explicit time-zone and daylight-saving behavior.
+- **[Pause and resume](https://github.com/srothgan/ruphish/issues/107):** Pause campaign delivery and resume remaining work while preserving observations and delivery history.
+- **[Scheduled completion](https://github.com/srothgan/ruphish/issues/108):** Automatically complete campaigns at a chosen date and time while retaining results.
+- **[Viewer role](https://github.com/srothgan/ruphish/issues/106):** Add a built-in read-only role for shared resources, campaigns, and results, with consistent restrictions across the interface and API.
+- **[Pseudonymous reporting](https://github.com/srothgan/ruphish/issues/111):** Add a reporting mode that uses random recipient IDs instead of names and email addresses in results and exports. Define how identity mappings are handled; reporting remains pseudonymous where IDs can still be linked back to recipients.
+- **[Group CSV export](https://github.com/srothgan/ruphish/issues/105):** Export recipient groups as editable, reusable CSV files.
 
 ## 0.3.0 - Mail and administration
 

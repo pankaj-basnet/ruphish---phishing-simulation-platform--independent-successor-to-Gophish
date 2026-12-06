@@ -37,7 +37,7 @@ For asynchronous work, prevent stale responses and duplicate effects. Handle can
 
 The workspace forbids unsafe code and denies ignored must-use results. Production code must avoid accidental `unwrap`, `expect`, `panic`, `exit`, `todo`, `unimplemented`, and `dbg` usage. Handle expected failures through the existing result/error types instead of bypassing them.
 
-Keep test-only Clippy exemptions limited to assertions and fixture setup that must fail the test. Do not broaden a lint exemption across production code to make a check pass. Workspace lint configuration in `Cargo.toml` is the executable authority; crate manifests inherit it.
+Keep test-only Clippy exemptions limited to assertions and fixture setup that must fail the test. Do not broaden a lint exemption across production code to make a check pass. Explain any new lint exemption or ignored test in the pull request. Workspace lint configuration in `Cargo.toml` is the executable authority; crate manifests inherit it.
 
 ## Keep tooling reproducible
 

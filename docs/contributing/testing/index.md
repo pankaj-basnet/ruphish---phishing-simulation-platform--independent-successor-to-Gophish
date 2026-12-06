@@ -27,7 +27,7 @@ Native workspace defaults exclude the UI. Native success alone does not establis
 
 ## Write a meaningful regression
 
-Choose an observable failure: a wrong response, partial write, duplicated external effect, lost draft, or invalid state transition. Derive the expected result from the intended contract, not from the production helper being tested. Include realistic failure or recovery cases when the change crosses those boundaries.
+Choose an observable failure: a wrong response, partial write, duplicated external effect, lost draft, or invalid state transition. Derive the expected result from the intended contract, not from the production helper being tested. Include realistic failure or recovery cases when the change crosses those boundaries. Confirm that the regression fails without your change; a test that passes either way does not verify the guarantee.
 
 For example, a resource-update regression can submit a stale revision and assert both the conflict response and unchanged saved content. A provider test can force failure while replacing children and verify the original record remains intact. Neither needs to assert private helper call order.
 

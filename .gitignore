@@ -17,3 +17,5 @@
 /ruphish_public.key
 /ruphish-pre-upgrade-*.sqlite3
 /.ruphish-backup-tmp-*.sqlite3
+/mutants.out.*/
+/mutants.out/
