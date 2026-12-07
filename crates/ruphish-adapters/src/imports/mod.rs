@@ -147,6 +147,23 @@ impl ContentTools for Tools {
         let ctx = crate::resources::sample_for(recipient);
         crate::email_html::without_tracker(&render(source, &ctx)?, &ctx.tracking_url)
     }
+    fn group_csv(&self, targets: &[Recipient]) -> Result<Vec<u8>, Error> {
+        let mut writer = csv::Writer::from_writer(Vec::new());
+        writer
+            .write_record(["First Name", "Last Name", "Email", "Position"])
+            .map_err(|_| Error::Internal)?;
+        for recipient in targets {
+            writer
+                .write_record([
+                    crate::resources::protect_formula(&recipient.first_name),
+                    crate::resources::protect_formula(&recipient.last_name),
+                    crate::resources::protect_formula(&recipient.email),
+                    crate::resources::protect_formula(&recipient.position),
+                ])
+                .map_err(|_| Error::Internal)?;
+        }
+        writer.into_inner().map_err(|_| Error::Internal)
+    }
 }
 /// Preserve document mode and existing base semantics while resolving imported form origins.
 pub fn site_document(source: &str, address: &str) -> Result<String, Error> {
@@ -404,6 +421,47 @@ mod tests {
                 .csv(format!("email{}", ",".repeat(1024)).as_bytes(), None)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn group_csv_preserves_formatting_and_protects_formulas() -> Result<(), Error> {
+        let tools = Tools {
+            policy: Policy::default(),
+        };
+        let targets = vec![
+            Recipient {
+                email: "ada@example.test".into(),
+                first_name: "Ada, \"The Countess\"".into(),
+                last_name: "Lovelace\nLine2".into(),
+                position: "".into(),
+            },
+            Recipient {
+                email: "+ops@example.test".into(),
+                first_name: "Zoë".into(),
+                last_name: "'O'Connor".into(),
+                position: "=SUM(A1:A2)".into(),
+            },
+        ];
+
+        let bytes = tools.group_csv(&targets)?;
+        let csv_str = String::from_utf8(bytes).expect("valid UTF-8");
+
+        assert!(csv_str.starts_with("First Name,Last Name,Email,Position\n"));
+        assert!(csv_str.contains("\"Ada, \"\"The Countess\"\"\""));
+        assert!(csv_str.contains("\"Lovelace\nLine2\""));
+        assert!(csv_str.contains("Zoë"));
+        // Formula-like email and position are prefixed with `'`, while legitimate `'` is untouched.
+        assert!(csv_str.contains("'+ops@example.test"));
+        assert!(csv_str.contains("'O'Connor"));
+        assert!(csv_str.contains("'=SUM(A1:A2)"));
+
+        // Reimporting the exported CSV parses cleanly for standard rows, while
+        // protected formula-like emails require operator review.
+        let imported = tools.csv(csv_str.as_bytes(), None)?;
+        assert_eq!(imported.recipients.len(), 2);
+        assert_eq!(imported.recipients[0].email, "ada@example.test");
+        
         Ok(())
     }
 }

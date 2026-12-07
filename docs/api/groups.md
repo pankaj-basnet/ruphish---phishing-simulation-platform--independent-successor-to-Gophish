@@ -337,6 +337,20 @@ Example response:
 }
 ```
 
+## GET `/api/groups/{id}/download`
+
+Download the group's recipients as a CSV file, in stored order.
+
+**Request:** No body. **Response:** `200 OK`, `text/csv; charset=utf-8`, with
+`Content-Disposition: attachment; filename="<group name>.csv"`.
+
+
+```sh
+curl --request GET "$RUPHISH_URL/api/groups/1/download" \
+  --header "Authorization: Bearer $RUPHISH_API_KEY" \
+  --output group.csv
+```
+
 ## Related operations
 
 [Import and review CSV recipients](imports-previews-and-test-sends.md). Campaign preparation deduplicates the combined audience; see [campaigns](campaigns.md).

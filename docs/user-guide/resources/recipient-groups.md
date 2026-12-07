@@ -52,3 +52,8 @@ CSV import and campaign audience review are separate checks. In particular, CSV 
 Editing one group does not update the same person in another group. It also does not change the recipients of a campaign already launched.
 
 Use **Duplicate** for an independent copy, or **Export JSON** to transfer a group to another installation. Delete a group only when you no longer need it; deletion is blocked while an unfinished campaign references it.
+
+## Download a group as CSV
+
+Open a saved group and choose **Download CSV** to export its recipients using
+the same column layout as import (`First Name, Last Name, Email, Position`).

@@ -1,5 +1,6 @@
 //! Spreadsheet output from an authorized, immutable analysis snapshot.
 use ruphish_application::{reporting::*, resources::Error};
+use crate::resources::protect_formula;
 
 fn date(value: Option<&str>) -> String {
     use ruphish_application::datetime;
@@ -99,16 +100,6 @@ fn events(a: &Analysis) -> Vec<Vec<String>> {
     }));
     rows
 }
-fn csv_text(s: &str) -> String {
-    if s.trim_start_matches([' ', '\t', '\r', '\n'])
-        .starts_with(['=', '+', '-', '@'])
-        || s.starts_with(['\t', '\r', '\n'])
-    {
-        format!("'{s}")
-    } else {
-        s.into()
-    }
-}
 pub(crate) fn generate(
     a: Analysis,
     f: &Filter,
@@ -124,7 +115,7 @@ pub(crate) fn generate(
         };
         for row in rows {
             writer
-                .write_record(row.iter().map(|s| csv_text(s)))
+                .write_record(row.iter().map(|s| protect_formula(s)))
                 .map_err(|_| Error::Internal)?;
         }
         let bytes = writer.into_inner().map_err(|_| Error::Internal)?;

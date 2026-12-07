@@ -233,6 +233,8 @@ pub trait ContentTools: Send + Sync {
     ) -> Result<String, Error>;
     /// Render a draft using supplied recipient variables.
     fn preview(&self, source: &str, recipient: &Recipient) -> Result<String, Error>;
+    /// Render a saved group's recipients as an importable CSV document.
+    fn group_csv(&self, targets: &[Recipient]) -> Result<Vec<u8>, Error>;
 }
 impl Service {
     /// Same document preparation and diagnostics as the corresponding public page route.
@@ -372,5 +374,23 @@ impl Service {
         expected: Option<String>,
     ) -> Result<(), Error> {
         self.repository.delete(caller, kind, id, expected).await
+    }
+    /// Export a saved group's recipients as a downloadable, importable CSV.
+    /// Read-authorized only; never mutates the group.
+    pub async fn group_csv(
+        &self,
+        caller: Identity,
+        id: i64,
+    ) -> Result<(String, Vec<u8>), Error> {
+        let resource = self.repository.get(caller, Kind::Group, id).await?;
+        let Content::Group(targets) = resource.content else {
+            return Err(Error::Internal);
+        };
+        let tools = self.tools.clone();
+        let bytes = self
+            .content_work
+            .run(move || tools.group_csv(&targets))
+            .await?;
+        Ok((resource.name, bytes))
     }
 }

@@ -61,6 +61,7 @@ pub(crate) fn routes() -> Router<AuthState> {
             "/api/util/test_connection",
             axum::routing::post(test_connection),
         )
+        .route("/api/groups/{id}/download", get(download_group))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
 }
 
@@ -938,4 +939,40 @@ async fn profile_test_run(
         .await
         .map_err(error)?;
     response(StatusCode::OK, &attempt, None)
+}
+
+async fn download_group(context: Context, Path(id): Path<i64>) -> Result<Response, Rejection> {
+    let user = context.api(None).await?;
+    let (name, bytes) = context
+        .resources()
+        .group_csv(user.identity, id)
+        .await
+        .map_err(error)?;
+    let filename = safe_filename(&name);
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}.csv\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Keep only letters, digits, spaces and `. _ -`.
+fn safe_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "group".into()
+    } else {
+        trimmed.into()
+    }
 }

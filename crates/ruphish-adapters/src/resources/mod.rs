@@ -282,3 +282,19 @@ mod tests {
         );
     }
 }
+
+/// Shared spreadsheet-formula protection for CSV/XLSX text cells.
+///
+/// Prefixes a leading `=`, `+`, `-`, `@`, or a leading tab/CR/LF with a single
+/// quote so spreadsheet applications treat the cell as text, not a formula.
+pub(crate) fn protect_formula(value: &str) -> String {
+    if value
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with(['=', '+', '-', '@'])
+        || value.starts_with(['\t', '\r', '\n'])
+    {
+        format!("'{value}")
+    } else {
+        value.into()
+    }
+}
