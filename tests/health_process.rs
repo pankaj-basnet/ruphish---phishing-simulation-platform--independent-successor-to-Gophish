@@ -113,6 +113,7 @@ fn health_sqlite_failure_recovers_without_restart() {
     });
     for base in &bases {
         probe(&client, base, false);
+        probe(&client, base, false);
     }
     runtime.block_on(async {
         use sqlx::Connection;
@@ -131,6 +132,15 @@ fn health_sqlite_failure_recovers_without_restart() {
     }
     process.interrupt();
     process.wait(true);
+    let logs = std::fs::read_to_string(directory.path().join("server.log")).unwrap();
+    let storage_warnings = logs
+        .lines()
+        .filter(|line| line.contains("readiness_unavailable") && line.contains("reason=storage"))
+        .count();
+    assert_eq!(
+        storage_warnings, 1,
+        "both listeners share the readiness warning limit"
+    );
 }
 
 pub(super) fn server_outage(mut config: Value) {

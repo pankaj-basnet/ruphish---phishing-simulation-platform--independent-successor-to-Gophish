@@ -374,7 +374,9 @@ fn dedicated_user_pages_preserve_browser_crud_and_reject_unauthorized_access() {
         .send()
         .unwrap();
     assert_eq!(saved.status(), 200);
-    assert_eq!(bootstrap(&member, &base)["preferences"]["language"], "de");
+    let reloaded = bootstrap(&member, &base);
+    assert_eq!(reloaded["preferences"]["language"], "de");
+    assert_eq!(reloaded["preferences"]["show_utc_offset"], true);
     assert_eq!(
         bootstrap(&admin, &base)["preferences"],
         session["preferences"]

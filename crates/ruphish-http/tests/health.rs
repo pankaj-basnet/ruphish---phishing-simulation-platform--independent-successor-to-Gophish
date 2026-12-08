@@ -7,7 +7,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use ruphish_application::{
-    health::{Service, Storage},
+    health::{NotReady, Service, Storage},
     storage::Error,
 };
 use std::sync::{
@@ -86,6 +86,7 @@ async fn health_separates_liveness_from_startup_storage_failure_and_shutdown() {
     )
     .await;
     assert_eq!(db.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(service.ready().await, Err(NotReady::Starting));
     service.started();
     probe(
         &router,
@@ -95,6 +96,7 @@ async fn health_separates_liveness_from_startup_storage_failure_and_shutdown() {
     )
     .await;
     db.mode.store(1, Ordering::SeqCst);
+    assert_eq!(service.ready().await, Err(NotReady::Storage));
     probe(
         &router,
         "/health/ready",
@@ -119,6 +121,7 @@ async fn health_separates_liveness_from_startup_storage_failure_and_shutdown() {
     .await;
     service.draining();
     service.started();
+    assert_eq!(service.ready().await, Err(NotReady::Draining));
     let calls = db.calls.load(Ordering::SeqCst);
     probe(
         &router,
@@ -153,6 +156,7 @@ async fn health_bounds_concurrent_probes_and_rechecks_shutdown_after_io() {
         .await;
     });
     db.entered.acquire().await.unwrap().forget();
+    assert_eq!(service.ready().await, Err(NotReady::Busy));
     probe(
         &router,
         "/health/ready",
@@ -178,16 +182,8 @@ async fn health_deadline_and_request_cancellation_release_probe_capacity() {
     let (db, service, router) = fixture();
     service.started();
     db.mode.store(2, Ordering::SeqCst);
-    let blocked_router = router.clone();
-    let blocked = tokio::spawn(async move {
-        probe(
-            &blocked_router,
-            "/health/ready",
-            StatusCode::SERVICE_UNAVAILABLE,
-            r#"{"status":"not_ready"}"#,
-        )
-        .await;
-    });
+    let blocked_service = service.clone();
+    let blocked = tokio::spawn(async move { blocked_service.ready().await });
     db.entered.acquire().await.unwrap().forget();
     tokio::time::advance(std::time::Duration::from_millis(999)).await;
     assert!(
@@ -195,7 +191,7 @@ async fn health_deadline_and_request_cancellation_release_probe_capacity() {
         "probe must retain its full configured deadline"
     );
     tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    blocked.await.unwrap();
+    assert_eq!(blocked.await.unwrap(), Err(NotReady::Timeout));
     let request = tokio::spawn({
         let service = service.clone();
         async move { service.ready().await }
@@ -203,6 +199,14 @@ async fn health_deadline_and_request_cancellation_release_probe_capacity() {
     db.entered.acquire().await.unwrap().forget();
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
+    // Paused time also lets the real route exhaust its deadline without sleeping.
+    probe(
+        &router,
+        "/health/ready",
+        StatusCode::SERVICE_UNAVAILABLE,
+        r#"{"status":"not_ready"}"#,
+    )
+    .await;
     db.mode.store(0, Ordering::SeqCst);
     probe(
         &router,

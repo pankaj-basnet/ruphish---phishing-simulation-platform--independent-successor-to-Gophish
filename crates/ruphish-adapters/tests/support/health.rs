@@ -1,6 +1,6 @@
 //! Provider checks use public capabilities; independent SQL injects schema faults.
 use super::*;
-use ruphish_application::health::Service;
+use ruphish_application::health::{NotReady, Service};
 
 #[tokio::test]
 async fn sqlite_health_checks_application_storage_and_closed_pool() {
@@ -11,7 +11,7 @@ async fn sqlite_health_checks_application_storage_and_closed_pool() {
         .unwrap();
     let health = Service::new(db.health());
     health.started();
-    assert!(health.ready().await);
+    assert_eq!(health.ready().await, Ok(()));
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
     let mut inspect = sqlx::SqliteConnection::connect_with(&options)
         .await
@@ -20,14 +20,14 @@ async fn sqlite_health_checks_application_storage_and_closed_pool() {
         .execute(&mut inspect)
         .await
         .unwrap();
-    assert!(!health.ready().await);
+    assert_eq!(health.ready().await, Err(NotReady::Storage));
     sqlx::query("ALTER TABLE unavailable_settings RENAME TO ruphish_settings")
         .execute(&mut inspect)
         .await
         .unwrap();
-    assert!(health.ready().await);
+    assert_eq!(health.ready().await, Ok(()));
     db.close().await;
-    assert!(!health.ready().await);
+    assert_eq!(health.ready().await, Err(NotReady::Storage));
 }
 
 #[tokio::test]
@@ -39,19 +39,19 @@ async fn mysql_health_checks_application_storage_and_closed_pool() {
         .unwrap();
     let health = Service::new(db.health());
     health.started();
-    assert!(health.ready().await);
+    assert_eq!(health.ready().await, Ok(()));
     sqlx::query("RENAME TABLE ruphish_settings TO unavailable_settings")
         .execute(&mut inspect)
         .await
         .unwrap();
-    assert!(!health.ready().await);
+    assert_eq!(health.ready().await, Err(NotReady::Storage));
     sqlx::query("RENAME TABLE unavailable_settings TO ruphish_settings")
         .execute(&mut inspect)
         .await
         .unwrap();
-    assert!(health.ready().await);
+    assert_eq!(health.ready().await, Ok(()));
     db.close().await;
-    assert!(!health.ready().await);
+    assert_eq!(health.ready().await, Err(NotReady::Storage));
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE `{}`",
         config.database
@@ -70,20 +70,20 @@ async fn postgres_health_checks_application_storage_and_closed_pool() {
         .unwrap();
     let health = Service::new(db.health());
     health.started();
-    assert!(health.ready().await);
+    assert_eq!(health.ready().await, Ok(()));
     let mut inspect = postgres_inspect(&config).await;
     sqlx::query("ALTER TABLE ruphish_settings RENAME TO unavailable_settings")
         .execute(&mut inspect)
         .await
         .unwrap();
-    assert!(!health.ready().await);
+    assert_eq!(health.ready().await, Err(NotReady::Storage));
     sqlx::query("ALTER TABLE unavailable_settings RENAME TO ruphish_settings")
         .execute(&mut inspect)
         .await
         .unwrap();
-    assert!(health.ready().await);
+    assert_eq!(health.ready().await, Ok(()));
     db.close().await;
-    assert!(!health.ready().await);
+    assert_eq!(health.ready().await, Err(NotReady::Storage));
     inspect.close().await.unwrap();
     postgres_cleanup(&mut admin, &config).await;
 }

@@ -19,6 +19,9 @@ use std::path::PathBuf;
 #[path = "support/reporting_filters.rs"]
 mod reporting_filters;
 
+#[path = "support/session_history.rs"]
+mod session_history;
+
 #[path = "support/resource_summaries.rs"]
 mod resource_summaries;
 
@@ -1942,6 +1945,7 @@ async fn mysql_provider_contract() {
     );
     let db = first.unwrap();
     let peer = second.unwrap();
+    session_history::check(&db.sessions(), &peer.sessions()).await;
     workflows(&db).await;
     last_admin_race(&db, &peer).await;
     peer.close().await;
@@ -2971,6 +2975,7 @@ async fn postgres_provider_contract() {
     );
     let db = first.unwrap();
     let peer = second.unwrap();
+    session_history::check(&db.sessions(), &peer.sessions()).await;
     workflows(&db).await;
     last_admin_race(&db, &peer).await;
     peer.close().await;

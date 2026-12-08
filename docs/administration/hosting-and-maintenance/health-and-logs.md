@@ -26,6 +26,8 @@ Both the browser/API listener and the campaign listener provide these unauthenti
 
 Readiness returns `503` with `{"status":"not_ready"}` when those conditions are not met. During early startup, the server may not yet accept connections. Configure a timeout and allow a startup grace period, especially during upgrades.
 
+Look for `readiness_unavailable` at warning level in the application log. Its `reason` field identifies startup (`starting`), shutdown (`draining`), an overlapping probe (`busy`), the one-second database deadline (`timeout`), or a failed database check (`storage`). Both listeners share a limit of one warning per reason per minute.
+
 Require exactly HTTP `200` in a monitor. A redirect or sign-in page is not readiness. `HEAD` returns the same status without a body. The paths have no trailing slash; `/health`, `/api/health`, and `/health/ready/` are not aliases.
 
 A healthy instance can still have failed SMTP delivery, a paused reporting mailbox, or an unreachable webhook. Probes do not contact these services, prove database writes, or verify public DNS and HTTPS. Check the relevant [campaign delivery](../../user-guide/campaigns/monitor-sending.md) or resource page separately.

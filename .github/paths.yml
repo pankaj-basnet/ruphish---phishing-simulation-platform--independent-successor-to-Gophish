@@ -19,6 +19,7 @@ product:
     - '.github/scripts/release.mjs'
     - '.github/scripts/release-publish.mjs'
     - '.github/scripts/github.mjs'
+  - 'clippy.toml'
   - 'crates/**'
   - 'demo/**'
   - 'assets/website-demo/**'

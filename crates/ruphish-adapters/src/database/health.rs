@@ -40,7 +40,7 @@ impl Storage for Probe {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "Isolated pool fixture and assertions")]
     use super::*;
-    use ruphish_application::health::Service;
+    use ruphish_application::health::{NotReady, Service};
     use std::sync::Arc;
 
     #[tokio::test]
@@ -55,14 +55,14 @@ mod tests {
         let service = Service::new(Arc::new(Probe::Sqlite(pool.clone())));
         service.started();
         let held = pool.acquire().await.unwrap();
-        assert!(!service.ready().await);
+        assert_eq!(service.ready().await, Err(NotReady::Timeout));
         drop(held);
-        assert!(service.ready().await);
+        assert_eq!(service.ready().await, Ok(()));
         sqlx::query("DELETE FROM ruphish_settings")
             .execute(&pool)
             .await
             .unwrap();
-        assert!(!service.ready().await);
+        assert_eq!(service.ready().await, Err(NotReady::Storage));
         pool.close().await;
     }
 }

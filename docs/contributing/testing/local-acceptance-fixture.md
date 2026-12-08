@@ -13,6 +13,8 @@ The inbox requires STARTTLS and uses the generated lab server certificate, whose
 
 ## Start the fixture
 
+The Compose file pins the Rust builder and CoreDNS to multi-platform image digests. When changing either version, resolve the new tag with `docker buildx imagetools inspect <image:tag>` and update its tag and index digest together.
+
 Requirements: Docker with Linux containers and Compose v2, the product Node version from development setup, and the [development toolchain](../development-setup/index.md). Run commands from the product root. Build the admin distribution first if `dist/admin/` is absent or stale: `npm ci --prefix crates/ruphish-ui/web`, then `trunk build --locked` (PowerShell: set `$env:NO_COLOR = 'true'` first).
 
 ```sh

@@ -63,9 +63,10 @@ To exercise Linux Rust as well as a Linux database server, run disposable build/
 
 ```powershell
 $fixtureContainer = (docker compose -f tests/acceptance/compose.yaml ps -q mysql).Trim()
+$builderImage = (docker compose -f tests/acceptance/compose.yaml --profile setup config --images prepare).Trim()
 $workspacePath = (Get-Location).Path
-docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_MYSQL_TEST_PORT=3306 -e NO_COLOR=true rust:1.99.1-bookworm cargo test -p ruphish-adapters --test database_providers mysql_ --locked -- --ignored --nocapture
-docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_MYSQL_TEST_PORT=3306 -e NO_COLOR=true rust:1.99.1-bookworm cargo test -p ruphish --test startup_process mysql_process --locked -- --ignored --nocapture
+docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_MYSQL_TEST_PORT=3306 -e NO_COLOR=true $builderImage cargo test -p ruphish-adapters --test database_providers mysql_ --locked -- --ignored --nocapture
+docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_MYSQL_TEST_PORT=3306 -e NO_COLOR=true $builderImage cargo test -p ruphish --test startup_process mysql_process --locked -- --ignored --nocapture
 ```
 
 Stop/remove only the database service after verification; do not tear down the application lab:
@@ -121,9 +122,10 @@ Run Linux Rust against the same database service with disposable containers and 
 
 ```powershell
 $fixtureContainer = (docker compose -f tests/acceptance/compose.yaml ps -q postgres).Trim()
+$builderImage = (docker compose -f tests/acceptance/compose.yaml --profile setup config --images prepare).Trim()
 $workspacePath = (Get-Location).Path
-docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_POSTGRES_TEST_PORT=5432 -e NO_COLOR=true rust:1.99.1-bookworm cargo test -p ruphish-adapters --test database_providers postgres_ --locked -- --ignored --nocapture
-docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_POSTGRES_TEST_PORT=5432 -e NO_COLOR=true rust:1.99.1-bookworm cargo test -p ruphish --test startup_process postgres_process --locked -- --ignored --nocapture
+docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_POSTGRES_TEST_PORT=5432 -e NO_COLOR=true $builderImage cargo test -p ruphish-adapters --test database_providers postgres_ --locked -- --ignored --nocapture
+docker run --rm --network "container:$fixtureContainer" --mount "type=bind,source=$workspacePath,target=/workspace,readonly" --mount type=volume,source=ruphish-acceptance-target,target=/target --mount type=volume,source=ruphish-acceptance-registry,target=/usr/local/cargo/registry --workdir /workspace -e CARGO_TARGET_DIR=/target -e RUPHISH_POSTGRES_TEST_PORT=5432 -e NO_COLOR=true $builderImage cargo test -p ruphish --test startup_process postgres_process --locked -- --ignored --nocapture
 ```
 
 Stop/remove only the service created for verification, preserving application-lab state:

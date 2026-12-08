@@ -87,9 +87,6 @@ fn requested_next() -> String {
 }
 
 fn decode_session(value: serde_json::Value) -> Result<BrowserSession, ()> {
-    // Missing fields must not silently reset an account to browser defaults.
-    crate::account::preferences_state::decode(value.get("preferences").cloned().ok_or(())?)
-        .ok_or(())?;
     let session: BrowserSession = serde_json::from_value(value).map_err(|_| ())?;
     if session.user.is_some() && session.features.is_none() {
         return Err(());

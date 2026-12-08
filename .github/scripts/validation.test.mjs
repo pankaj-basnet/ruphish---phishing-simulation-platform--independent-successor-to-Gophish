@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import picomatch from 'picomatch';
+import { parse } from 'yaml';
 
 // Exercise the actual inline gate, including missing outputs and dependency skips.
 const workflow = readFileSync(
@@ -11,12 +13,26 @@ const workflow = readFileSync(
 const gate = workflow.match(/node --input-type=module <<'NODE'\n([\s\S]*?)\n\s*NODE/)[1];
 const groups = ['product', 'persistence', 'public'];
 const jobs = ['assets', 'native', 'platforms', 'database', 'dependencies', 'public'];
+const workflowJobs = parse(workflow).jobs;
+
+function outputs(selected, full = false) {
+  const paths = Object.fromEntries(
+    groups.map((group) => [group, String(selected.includes(group))]),
+  );
+  const context = { inputs: { full }, steps: { paths: { outputs: paths } } };
+  return Object.fromEntries(
+    Object.entries(workflowJobs.changes.outputs).map(([name, expression]) => [
+      name,
+      runInNewContext(expression.slice(3, -2), context),
+    ]),
+  );
+}
 
 function results(selected = [], succeeded = []) {
   return {
     changes: {
       result: 'success',
-      outputs: Object.fromEntries(groups.map((group) => [group, String(selected.includes(group))])),
+      outputs: outputs(selected),
     },
     ...Object.fromEntries(
       jobs.map((job) => [
@@ -64,6 +80,42 @@ test('housekeeping and website changes can pass without product jobs', () => {
   check(results());
 });
 
+test('changed filenames select their suites and every required distribution', () => {
+  const filterPath = workflowJobs.changes.steps.find((step) => step.id === 'paths').with.filters;
+  const filters = parse(readFileSync(new URL(`../../${filterPath}`, import.meta.url), 'utf8'));
+  for (const [file, expected] of [
+    ['LICENSE', ['assets', 'dependencies', 'public']],
+    ['THIRD-PARTY-NOTICES.md', ['assets', 'dependencies', 'public']],
+    ['clippy.toml', ['assets', 'native', 'platforms', 'dependencies']],
+    ['docs/api/company-settings.md', ['dependencies']],
+    [
+      'crates/ruphish-domain/src/settings.rs',
+      ['assets', 'native', 'platforms', 'database', 'dependencies'],
+    ],
+  ]) {
+    const selected = groups.filter((group) =>
+      picomatch(filters[group].flat(Infinity), { dot: true })(file),
+    );
+    const value = results(selected, expected);
+    const enabled = jobs.filter((job) =>
+      runInNewContext(workflowJobs[job].if ?? 'true', { needs: value }),
+    );
+    assert.deepEqual(enabled, expected, file);
+    for (const job of enabled) {
+      for (const need of [workflowJobs[job].needs ?? []].flat()) {
+        assert.equal(value[need].result, 'success', `${file}: ${job} needs ${need}`);
+      }
+    }
+    check(value);
+  }
+  assert.deepEqual(outputs([], true), {
+    assets: 'true',
+    product: 'true',
+    persistence: 'true',
+    public: 'true',
+  });
+});
+
 test('dependency policy cannot be skipped or fail even for housekeeping changes', () => {
   for (const status of ['failure', 'cancelled', 'skipped', undefined]) {
     const value = results();
@@ -75,8 +127,10 @@ test('dependency policy cannot be skipped or fail even for housekeeping changes'
   assert.throws(() => check(value));
 });
 
-test('product and complete runs require their fixed suites', () => {
+test('each distribution consumer requires assets even when selected alone', () => {
   check(results(['product'], ['assets', 'native', 'platforms']));
+  check(results(['persistence'], ['assets', 'database']));
+  check(results(['public'], ['assets', 'public']));
   check(results(['product', 'persistence'], ['assets', 'native', 'platforms', 'database']));
   check(results(groups, jobs));
 });
@@ -92,7 +146,7 @@ test('failed, cancelled and skipped selected jobs cannot pass', () => {
 });
 
 test('missing or malformed path outputs fail closed', () => {
-  for (const group of groups) {
+  for (const group of Object.keys(workflowJobs.changes.outputs)) {
     for (const output of [undefined, '', 'yes']) {
       const value = results();
       value.changes.outputs[group] = output;

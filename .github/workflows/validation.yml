@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      assets: ${{ (inputs.full || steps.paths.outputs.product == 'true' || steps.paths.outputs.persistence == 'true' || steps.paths.outputs.public == 'true') && 'true' || 'false' }}
       product: ${{ inputs.full && 'true' || steps.paths.outputs.product }}
       persistence: ${{ inputs.full && 'true' || steps.paths.outputs.persistence }}
       public: ${{ inputs.full && 'true' || steps.paths.outputs.public }}
@@ -64,7 +65,7 @@ jobs:
   assets:
     name: Browser and real assets
     needs: changes
-    if: needs.changes.outputs.product == 'true'
+    if: needs.changes.outputs.assets == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -342,11 +343,11 @@ jobs:
           const jobs = JSON.parse(process.env.RESULTS);
           if (jobs.changes.result !== 'success') throw new Error('Path checks failed or were cancelled');
           const groups = jobs.changes.outputs;
-          for (const group of ['product', 'persistence', 'public']) {
+          for (const group of ['assets', 'product', 'persistence', 'public']) {
             if (!['true', 'false'].includes(groups[group])) throw new Error('Missing path group: ' + group);
           }
           const required = {
-            assets: groups.product,
+            assets: groups.assets,
             native: groups.product,
             platforms: groups.product,
             database: groups.persistence,

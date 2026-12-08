@@ -19,6 +19,26 @@ const SERVING: u8 = 1;
 const DRAINING: u8 = 2;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Bounded operational reasons for an unavailable readiness probe.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, thiserror::Error)]
+pub enum NotReady {
+    /// Required tasks have not all started.
+    #[error("starting")]
+    Starting,
+    /// Shutdown has begun.
+    #[error("draining")]
+    Draining,
+    /// Another probe owns the single storage-check permit.
+    #[error("busy")]
+    Busy,
+    /// The storage check exceeded its deadline.
+    #[error("timeout")]
+    Timeout,
+    /// The database could not confirm access to application storage.
+    #[error("storage")]
+    Storage,
+}
+
 /// One readiness owner shared by the supervisor and all enabled listeners.
 #[derive(Clone)]
 pub struct Service(Arc<State>);
@@ -55,18 +75,22 @@ impl Service {
         self.0.lifecycle.store(DRAINING, Ordering::SeqCst);
     }
 
-    /// Bound probe work without queueing behind another probe or caching success.
-    pub async fn ready(&self) -> bool {
-        if self.0.lifecycle.load(Ordering::SeqCst) != SERVING {
-            return false;
+    fn serving(&self) -> Result<(), NotReady> {
+        match self.0.lifecycle.load(Ordering::SeqCst) {
+            STARTING => Err(NotReady::Starting),
+            SERVING => Ok(()),
+            _ => Err(NotReady::Draining),
         }
-        let Ok(_permit) = self.0.capacity.try_acquire() else {
-            return false;
-        };
-        let available = matches!(
-            tokio::time::timeout(CHECK_TIMEOUT, self.0.storage.check()).await,
-            Ok(Ok(()))
-        );
-        available && self.0.lifecycle.load(Ordering::SeqCst) == SERVING
+    }
+
+    /// Bound probe work without queueing behind another probe or caching success.
+    pub async fn ready(&self) -> Result<(), NotReady> {
+        self.serving()?;
+        let _permit = self.0.capacity.try_acquire().map_err(|_| NotReady::Busy)?;
+        let result = tokio::time::timeout(CHECK_TIMEOUT, self.0.storage.check()).await;
+        self.serving()?;
+        result
+            .map_err(|_| NotReady::Timeout)?
+            .map_err(|_| NotReady::Storage)
     }
 }

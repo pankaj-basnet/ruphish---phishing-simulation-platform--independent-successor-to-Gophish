@@ -12,7 +12,7 @@ use crate::trs;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped_with_cancellation as spawn_local;
 use leptos_i18n::Locale as _;
-use ruphish_contracts::auth::Preferences;
+use ruphish_contracts::auth::{PreferenceUpdate, Preferences};
 use ruphish_domain::datetime;
 
 fn optional(value: String) -> Option<String> {
@@ -26,7 +26,7 @@ pub(crate) fn DisplayPreferencesForm(api: Api, token: String) -> impl IntoView {
     let state = expect_context::<DisplayPreferences>();
     let read = expect_context::<PreferenceRefresh>();
     let saved = state.value.get_untracked();
-    let baseline = RwSignal::new(saved.clone());
+    let baseline = RwSignal::new(PreferenceUpdate::from(saved.clone()));
     let language = RwSignal::new(saved.language.unwrap_or_default());
     let format = RwSignal::new(saved.format_locale.unwrap_or_default());
     let zone = RwSignal::new(saved.time_zone.unwrap_or_default());
@@ -91,7 +91,7 @@ pub(crate) fn DisplayPreferencesForm(api: Api, token: String) -> impl IntoView {
         choices.extend(zone_choices.get_value());
         choices
     });
-    let draft = move || Preferences {
+    let draft = move || PreferenceUpdate {
         language: optional(language.get()),
         format_locale: optional(format.get()),
         time_zone: optional(zone.get()),
@@ -105,20 +105,14 @@ pub(crate) fn DisplayPreferencesForm(api: Api, token: String) -> impl IntoView {
             format.set(value.format_locale.clone().unwrap_or_default());
             zone.set(value.time_zone.clone().unwrap_or_default());
             show_offset.set(value.show_utc_offset);
-            baseline.set(value);
+            baseline.set(value.into());
         }
     });
     crate::shared::navigation::protect_draft(move || busy.get() || draft() != baseline.get());
     let validation = FormValidation::new(move || {
-        let input = draft();
-        let domain = ruphish_domain::account::preferences::Preferences {
-            language: input.language.clone(),
-            format_locale: input.format_locale.clone(),
-            time_zone: input.time_zone.clone(),
-            show_utc_offset: input.show_utc_offset,
-        };
+        let domain = ruphish_domain::account::preferences::Preferences::from(draft());
         let mut report = domain.validation();
-        if input.format_locale.as_deref().is_some_and(|locale| {
+        if domain.format_locale.as_deref().is_some_and(|locale| {
             !browser_datetime::supports_format_locale(locale).unwrap_or(false)
         }) {
             report.reject(
@@ -152,8 +146,7 @@ pub(crate) fn DisplayPreferencesForm(api: Api, token: String) -> impl IntoView {
                 )
                 .await
                 .and_then(|(value, _)| {
-                    crate::account::preferences_state::decode(value)
-                        .ok_or_else(|| api.invalid_read_err())
+                    serde_json::from_value::<Preferences>(value).map_err(|_| api.invalid_read_err())
                 });
             busy.set(false);
             if let Ok(value) = &result {
@@ -163,7 +156,7 @@ pub(crate) fn DisplayPreferencesForm(api: Api, token: String) -> impl IntoView {
                 format.set(value.format_locale.clone().unwrap_or_default());
                 zone.set(value.time_zone.clone().unwrap_or_default());
                 show_offset.set(value.show_utc_offset);
-                baseline.set(value.clone());
+                baseline.set(value.clone().into());
                 state.apply(value.clone(), i18n);
                 message.status(leptos_i18n::t_string!(i18n, preferences.saved).to_owned());
             } else if let Err(error) = result {

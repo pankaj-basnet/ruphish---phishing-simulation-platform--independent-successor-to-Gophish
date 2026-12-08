@@ -3,6 +3,8 @@
     clippy::unwrap_used,
     reason = "Integration fixture setup and assertions"
 )]
+#[path = "support/session_history.rs"]
+mod session_history;
 mod support;
 use std::sync::Arc;
 use support::DatabaseFixture;
@@ -11,6 +13,17 @@ use tower_sessions_core::{
     Session, SessionStore,
     session::{Id, Record},
 };
+
+#[tokio::test]
+async fn generated_session_histories_follow_revocation_and_expiry() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("sessions.db");
+    let first = DatabaseFixture::open(&path).await.unwrap();
+    let second = DatabaseFixture::open(&path).await.unwrap();
+    session_history::check(&first.sessions(), &second.sessions()).await;
+    second.close().await;
+    first.close().await;
+}
 
 #[tokio::test]
 async fn late_session_write_cannot_restore_logout_across_independent_stores() {

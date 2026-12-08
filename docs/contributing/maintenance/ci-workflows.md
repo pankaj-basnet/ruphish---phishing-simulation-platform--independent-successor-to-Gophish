@@ -32,6 +32,8 @@ CI starts even for documentation and housekeeping changes so its final gate can 
 
 Shared build inputs include manifests, lockfile, toolchain, formatter/dependency policy, Trunk configuration, workflow/action implementations, and release scripts. The YAML file is authoritative. Add new source/build locations there when required; do not construct commands dynamically from changed filenames.
 
+Product, persistence and public checks consume the admin distribution. Any of those groups selects the asset job, and the gate uses that same selection. A change limited to the packaged license or notices selects assets and public acceptance. A change to `clippy.toml` selects the product checks on native and browser targets.
+
 The always-run quality job installs root npm tools, checks formatting/lint, runs workflow/fixture-initialization script tests, and lints workflows. Changes limited to script test files still exercise these checks without selecting product builds. Issue templates, CODEOWNERS, and Dependabot configuration do not select product acceptance by themselves.
 
 The Rust dependency policy job also runs on every validation, independently of changed paths. It runs `cargo deny check bans licenses sources` to enforce crate, license and source restrictions. The validation gate requires this job to succeed; a failed, cancelled, missing or skipped dependency check blocks the PR gate. Newly published advisories are checked separately, so they do not change the result of PR or nightly source validation.
@@ -89,6 +91,6 @@ node --test .github/scripts/*.test.mjs demo/tests/vercel-output.test.mjs tests/a
 GOTOOLCHAIN=local go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck="" -pyflakes=""
 ```
 
-Gate tests execute failure and skip handling; lint checks workflow syntax and expressions. Neither proves every path pattern selects the intended suite. For path-group changes, inspect representative documentation, UI, shared Rust, persistence, build, test-helper, and renamed/deleted paths with the pinned filter action. Run affected workflow stages when their behavior changes.
+The gate tests resolve representative filenames through the configured path groups and job conditions, check their prerequisites, and exercise failure and skip handling. Add a representative filename when changing selection behavior. Use the pinned filter action to verify changes involving Git history, renames or deletions. Workflow lint checks syntax and expressions.
 
 Record the actual hosted or local checks performed. Workflow definitions describe intended execution, not evidence of a successful run.

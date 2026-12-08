@@ -42,6 +42,8 @@ Account preferences also include `show_utc_offset`. A null override means follow
 
 `/auth/session` supplies browser state; `GET`/`PUT /internal/preferences` read or replace self-service preferences. These require the browser session/CSRF boundary and reject API-key access and impersonated preference changes. They are not public integration endpoints. Saving preferences does not change authentication generations.
 
+Preference updates may omit any override to clear it. Omitting `show_utc_offset` selects `true`, and sending `false` hides the offset. Confirmed preference responses include all four properties, including explicit nulls. The browser requires this complete object in both a save response and session bootstrap before applying it.
+
 ## Dates and schedules
 
 Use domain date/time conversion and the shared browser formatter. Preserve exact UTC instants when the user leaves a filter unchanged. A display-preference change must not reschedule an existing campaign. New local-time input follows the shared daylight-saving resolution rules; do not add a different parser in one feature.

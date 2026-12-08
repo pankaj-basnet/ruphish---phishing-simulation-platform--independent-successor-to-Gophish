@@ -771,7 +771,7 @@ async fn bootstrap(context: Context) -> Result<Response, Rejection> {
                     .await
                     .map_err(crate::resources::error)?,
             );
-            preferences = preference_wire(user.preferences);
+            preferences = user.preferences.into();
             (
                 Some(BrowserUser {
                     id: user.identity.id,
@@ -804,17 +804,6 @@ async fn bootstrap(context: Context) -> Result<Response, Rejection> {
         }),
     )
         .into_response())
-}
-
-fn preference_wire(
-    value: ruphish_application::auth::Preferences,
-) -> ruphish_contracts::auth::Preferences {
-    ruphish_contracts::auth::Preferences {
-        language: value.language,
-        format_locale: value.format_locale,
-        time_zone: value.time_zone,
-        show_utc_offset: value.show_utc_offset,
-    }
 }
 
 // Every browser-only endpoint passes this boundary, including future additions.
@@ -857,7 +846,7 @@ fn reject_internal_key(supplied: bool) -> Result<(), Rejection> {
 async fn preferences(
     Extension(user): Extension<Account>,
 ) -> Result<Json<ruphish_contracts::auth::Preferences>, Rejection> {
-    Ok(Json(preference_wire(user.preferences)))
+    Ok(Json(user.preferences.into()))
 }
 
 async fn save_preferences(
@@ -884,7 +873,7 @@ async fn save_preferences(
             "Request body too large",
         )
     })?;
-    let input: ruphish_contracts::auth::Preferences =
+    let input: ruphish_contracts::auth::PreferenceUpdate =
         serde_json::from_slice(&bytes).map_err(|_| {
             failure(
                 StatusCode::BAD_REQUEST,
@@ -895,18 +884,10 @@ async fn save_preferences(
     let result = context
         .state
         .service
-        .save_preferences(
-            actor.identity,
-            ruphish_application::auth::Preferences {
-                language: input.language,
-                format_locale: input.format_locale,
-                time_zone: input.time_zone,
-                show_utc_offset: input.show_utc_offset,
-            },
-        )
+        .save_preferences(actor.identity, input.into())
         .await
         .map_err(auth_error)?;
-    Ok(Json(preference_wire(result)))
+    Ok(Json(result.into()))
 }
 
 #[derive(Deserialize, Default)]
