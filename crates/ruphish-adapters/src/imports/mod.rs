@@ -461,6 +461,16 @@ mod tests {
         let imported = tools.csv(csv_str.as_bytes(), None)?;
         assert_eq!(imported.recipients.len(), 2);
         assert_eq!(imported.recipients[0].email, "ada@example.test");
+        assert_eq!(imported.recipients[0].last_name, "Lovelace\nLine2");
+
+        // The second recipient's protected (formula-like) email must come back
+        // through reimport with its guard prefix intact
+        assert_eq!(imported.recipients[1].email, "'+ops@example.test");
+
+
+        // A genuine apostrophe in a name (never prefixed by `protect_formula`)
+        // must survive the export -> reimport round trip untouched.
+        assert_eq!(imported.recipients[1].last_name, "'O'Connor");
         
         Ok(())
     }

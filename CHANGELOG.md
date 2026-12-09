@@ -5,6 +5,8 @@ Development previews have short notes on GitHub Releases. This changelog records
 ## Unreleased
 
 - When a readiness probe returns `503`, the application log now records the reason in a `readiness_unavailable` warning. Both listeners share a limit of one warning per reason per minute.
+- Add CSV downloads for saved recipient groups (by [@pankaj-basnet](https://github.com/pankaj-basnet) in #139).
+
 
 ## 0.1.0 - 2026-11-13
 
@@ -24,7 +26,6 @@ Initial release of Ruphish, a self-hosted phishing simulation platform and succe
 - Automate resource management, campaigns, and reporting through a documented HTTP API.
 - Run as a standalone native executable with the administration interface included, or deploy with Docker Compose. Choose SQLite, MySQL, or PostgreSQL for storage.
 - Migrate supported Gophish SQLite and MySQL databases.
-- Download a saved recipient group as a CSV file, matching the import column layout (#112).
 
 The built-in submission collector records interactions and password presence without collecting entered usernames, passwords, one-time codes, or other form values. Learning pages provide educational content without tracking training completion. See [participant data](https://ruphish.com/docs/user-guide/results/participant-data/) for collection details and limits.
 

@@ -1861,6 +1861,202 @@ fn groups_round_trip_isolate_recipients_clear_fields_and_survive_restart() {
 }
 
 #[test]
+fn group_csv_download_preserves_saved_order_protects_formulas_and_enforces_access() {
+    let directory = workspace();
+    let mut process = Process::start(directory.path(), "admin");
+    let base = ready(&mut process);
+    unlock(directory.path());
+    let client = client();
+
+    // 1. Seed a group out of alphabetical order with edge-case values:
+    //    - Commas & quotes ("Ada, \"The Countess\"")
+    //    - Multiline text ("Lovelace\nLine2")
+    //    - Unicode (Zoë)
+    //    - Leading apostrophe ('O'Connor)
+    //    - Formula-like email/position (+ops@example.test, =SUM(A1:A2))
+    let created_resp = client
+        .post(format!("{base}/api/groups/"))
+        .bearer_auth("synthetic-bootstrap-token")
+        .json(&json!({
+            "name": "Q1 2027 Finance Team",
+            "targets": [
+                {
+                    "email": "priya.shah@fictional-corp.test",
+                    "first_name": "Priya, \"Lead\"",
+                    "last_name": "Shah\nLine2",
+                    "position": "Controller"
+                },
+                {
+                    "email": "+ops@fictional-corp.test",
+                    "first_name": "Zoë",
+                    "last_name": "'O'Connor",
+                    "position": "=SUM(A1:A2)"
+                },
+                {
+                    "email": "amara.mbeki@fictional-corp.test",
+                    "first_name": "Amara",
+                    "last_name": "Mbeki",
+                    "position": ""
+                }
+            ]
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(created_resp.status(), 201);
+    let created: Value = created_resp.json().unwrap();
+    let group_id = created["id"].as_i64().unwrap();
+
+    // Create a non-admin reader (has `view_objects` by default via `role: "user"`).
+    let reader_resp = client
+        .post(format!("{base}/api/users/"))
+        .bearer_auth("synthetic-bootstrap-token")
+        .json(&json!({
+            "username": "csv-reader",
+            "password": "synthetic-password",
+            "role": "user",
+            "password_change_required": false
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(reader_resp.status(), 200);
+    let reader_json: Value = reader_resp.json().unwrap();
+    let reader_key = reader_json["api_key"].as_str().unwrap();
+
+    // 2. Unauthenticated request must return 401 Unauthorized.
+    let unauth = client
+        .get(format!("{base}/api/groups/{group_id}/download"))
+        .send()
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // 3. Missing group ID must return 404 Not Found with RESOURCE_NOT_FOUND.
+    let missing = client
+        .get(format!("{base}/api/groups/999999/download"))
+        .bearer_auth("synthetic-bootstrap-token")
+        .send()
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    let missing_json: Value = missing.json().unwrap();
+    assert_eq!(missing_json["code"], "RESOURCE_NOT_FOUND");
+
+    // A reader requesting a missing group gets 404 and RESOURCE_NOT_FOUND.
+    let missing = client
+        .get(format!("{base}/api/groups/999999/download"))
+        .bearer_auth(reader_key)
+        .send()
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    let missing_json: Value = missing.json().unwrap();
+    assert_eq!(missing_json["code"], "RESOURCE_NOT_FOUND");
+
+    // 4. Authorized download returns 200 OK, CSV headers, saved order, and formula protection.
+    let download = client
+        .get(format!("{base}/api/groups/{group_id}/download"))
+        .bearer_auth("synthetic-bootstrap-token")
+        .send()
+        .unwrap();
+    assert_eq!(download.status(), 200);
+    assert_eq!(
+        download.headers()["content-type"],
+        "text/csv; charset=utf-8"
+    );
+    assert_eq!(
+        download.headers()["content-disposition"],
+        "attachment; filename=\"Q1 2027 Finance Team.csv\""
+    );
+
+    let csv_body = download.text().unwrap();
+    let mut lines = csv_body.lines();
+    assert_eq!(lines.next(), Some("First Name,Last Name,Email,Position"));
+
+    // Verify saved order (Priya first, Zoë second, Amara third -- not alphabetical)
+    // and verify RFC 4180 quoting + spreadsheet formula-injection protection.
+    assert!(csv_body.contains("\"Priya, \"\"Lead\"\"\",\"Shah\nLine2\",priya.shah@fictional-corp.test,Controller"));
+    assert!(csv_body.contains("Zoë,'O'Connor,'+ops@fictional-corp.test,'=SUM(A1:A2)"));
+    assert!(csv_body.contains("Amara,Mbeki,amara.mbeki@fictional-corp.test,"));
+
+    // A reader with `view_objects` gets 200, CSV content type, safe attachment filename,
+    //    and all recipients in exact saved order.
+    let download = client
+        .get(format!("{base}/api/groups/{group_id}/download"))
+        .bearer_auth(reader_key)
+        .send()
+        .unwrap();
+    assert_eq!(download.status(), 200);
+    assert_eq!(
+        download.headers()["content-type"],
+        "text/csv; charset=utf-8"
+    );
+    assert_eq!(
+        download.headers()["content-disposition"],
+        "attachment; filename=\"Q1 2027 Finance Team.csv\""
+    );
+
+    let csv_body = download.text().unwrap();
+    let mut lines = csv_body.lines();
+    assert_eq!(lines.next(), Some("First Name,Last Name,Email,Position"));
+
+    let row_1 = "\"Priya, \"\"Lead\"\"\",\"Shah\nLine2\",priya.shah@fictional-corp.test,Controller";
+    let row_2 = "Zoë,'O'Connor,'+ops@fictional-corp.test,'=SUM(A1:A2)";
+    let row_3 = "Amara,Mbeki,amara.mbeki@fictional-corp.test,";
+
+    let pos_1 = csv_body.find(row_1).expect("first recipient row missing");
+    let pos_2 = csv_body.find(row_2).expect("second recipient row missing");
+    let pos_3 = csv_body.find(row_3).expect("third recipient row missing");
+    assert!(
+        pos_1 < pos_2 && pos_2 < pos_3,
+        "recipients must remain in saved order:\n{csv_body}"
+    );
+
+    // 5. Revoke `view_objects` permission for a second user and verify 403 Forbidden.
+    //    Create a non-admin user (`role: "user"`), then strip `view_objects` from their role.
+    let user_resp = client
+        .post(format!("{base}/api/users/"))
+        .bearer_auth("synthetic-bootstrap-token")
+        .json(&json!({
+            "username": "no-read-user",
+            "password": "synthetic-password",
+            "role": "user",
+            "password_change_required": false
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(user_resp.status(), 200);
+    let user_json: Value = user_resp.json().unwrap();
+    let user_key = user_json["api_key"].as_str().unwrap();
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let pool = sqlx::SqlitePool::connect(&format!(
+            "sqlite:{}",
+            directory.path().join("installation.sqlite3").display()
+        ))
+        .await
+        .unwrap();
+        sqlx::query(
+            "DELETE FROM role_permissions \
+             WHERE role_id = (SELECT role_id FROM users WHERE username = 'no-read-user') \
+             AND permission_id = (SELECT id FROM permissions WHERE slug = 'view_objects')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    });
+
+    let forbidden = client
+        .get(format!("{base}/api/groups/{group_id}/download"))
+        .bearer_auth(user_key)
+        .send()
+        .unwrap();
+    assert_eq!(forbidden.status(), 403);
+
+    let forbidden_json: Value = forbidden.json().unwrap();
+    assert_eq!(forbidden_json["code"], "AUTH_FORBIDDEN");
+
+    process.stop();
+}
+
+#[test]
 fn groups_reject_invalid_replacements_and_stale_revisions_without_losing_data() {
     let directory = workspace();
     let mut process = Process::start(directory.path(), "admin");

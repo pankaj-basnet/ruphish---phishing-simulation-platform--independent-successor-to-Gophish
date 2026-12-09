@@ -55,5 +55,22 @@ Use **Duplicate** for an independent copy, or **Export JSON** to transfer a grou
 
 ## Download a group as CSV
 
-Open a saved group and choose **Download CSV** to export its recipients using
-the same column layout as import (`First Name, Last Name, Email, Position`).
+A saved group's recipients can be downloaded as a CSV file using the same
+column layout as import (`First Name, Last Name, Email, Position`) — see
+[`GET /api/groups/{id}/download`](../../api/groups.md#get-apigroupsiddownload)
+for the request format.
+
+### Reviewing protected cells before saving a reimported group
+
+If you download a group as CSV, edit it, and reimport it, any cell that
+looked like a spreadsheet formula (for example, an email or name starting
+with `=`, `+`, `-`, or `@`) is exported with a leading `'` so your
+spreadsheet application treats it as plain text instead of running it as a
+formula. That leading `'` is preserved on reimport — it is **not**
+automatically removed.
+
+Before saving a reimported group, review every cell that still carries a
+leading `'`, and correct it to the intended value. This matters most for
+**email addresses**: a row like `'+ops@example.test` is not a valid,
+deliverable address until the leading `'` is removed and the address is
+confirmed.
