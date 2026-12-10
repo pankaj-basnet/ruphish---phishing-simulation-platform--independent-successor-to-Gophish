@@ -377,11 +377,7 @@ impl Service {
     }
     /// Export a saved group's recipients as a downloadable, importable CSV.
     /// Read-authorized only; never mutates the group.
-    pub async fn group_csv(
-        &self,
-        caller: Identity,
-        id: i64,
-    ) -> Result<(String, Vec<u8>), Error> {
+    pub async fn group_csv(&self, caller: Identity, id: i64) -> Result<(String, Vec<u8>), Error> {
         let resource = self.repository.get(caller, Kind::Group, id).await?;
         let Content::Group(targets) = resource.content else {
             return Err(Error::Internal);

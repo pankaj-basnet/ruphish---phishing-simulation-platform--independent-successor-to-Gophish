@@ -1,6 +1,6 @@
 //! Spreadsheet output from an authorized, immutable analysis snapshot.
-use ruphish_application::{reporting::*, resources::Error};
 use crate::resources::protect_formula;
+use ruphish_application::{reporting::*, resources::Error};
 
 fn date(value: Option<&str>) -> String {
     use ruphish_application::datetime;

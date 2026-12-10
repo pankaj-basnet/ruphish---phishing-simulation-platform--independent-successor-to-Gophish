@@ -1971,12 +1971,14 @@ fn group_csv_download_preserves_saved_order_protects_formulas_and_enforces_acces
 
     // Verify saved order (Priya first, Zoë second, Amara third -- not alphabetical)
     // and verify RFC 4180 quoting + spreadsheet formula-injection protection.
-    assert!(csv_body.contains("\"Priya, \"\"Lead\"\"\",\"Shah\nLine2\",priya.shah@fictional-corp.test,Controller"));
+    assert!(csv_body.contains(
+        "\"Priya, \"\"Lead\"\"\",\"Shah\nLine2\",priya.shah@fictional-corp.test,Controller"
+    ));
     assert!(csv_body.contains("Zoë,'O'Connor,'+ops@fictional-corp.test,'=SUM(A1:A2)"));
     assert!(csv_body.contains("Amara,Mbeki,amara.mbeki@fictional-corp.test,"));
 
     // A reader with `view_objects` gets 200, CSV content type, safe attachment filename,
-    //    and all recipients in exact saved order.
+    // and all recipients in exact saved order.
     let download = client
         .get(format!("{base}/api/groups/{group_id}/download"))
         .bearer_auth(reader_key)

@@ -467,11 +467,10 @@ mod tests {
         // through reimport with its guard prefix intact
         assert_eq!(imported.recipients[1].email, "'+ops@example.test");
 
-
         // A genuine apostrophe in a name (never prefixed by `protect_formula`)
         // must survive the export -> reimport round trip untouched.
         assert_eq!(imported.recipients[1].last_name, "'O'Connor");
-        
+
         Ok(())
     }
 }

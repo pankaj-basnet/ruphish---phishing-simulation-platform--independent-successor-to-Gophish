@@ -74,6 +74,21 @@ pub fn mailbox(value: &str) -> Result<Mailbox, Error> {
 pub fn smtp_address(value: &str) -> Result<(String, u16), Error> {
     ruphish_domain::mail_credentials::smtp_address(value).map_err(invalid)
 }
+/// Shared spreadsheet-formula protection for CSV/XLSX text cells.
+///
+/// Prefixes a leading `=`, `+`, `-`, `@`, or a leading tab/CR/LF with a single
+/// quote so spreadsheet applications treat the cell as text, not a formula.
+pub(crate) fn protect_formula(value: &str) -> String {
+    if value
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with(['=', '+', '-', '@'])
+        || value.starts_with(['\t', '\r', '\n'])
+    {
+        format!("'{value}")
+    } else {
+        value.into()
+    }
+}
 impl Validator for Validate {
     fn page_preview(
         &self,
@@ -280,21 +295,5 @@ mod tests {
             super::office_expressions("%7b%7b.First_Name%7d%7d"),
             "%7b%7b.First_Name%7d%7d"
         );
-    }
-}
-
-/// Shared spreadsheet-formula protection for CSV/XLSX text cells.
-///
-/// Prefixes a leading `=`, `+`, `-`, `@`, or a leading tab/CR/LF with a single
-/// quote so spreadsheet applications treat the cell as text, not a formula.
-pub(crate) fn protect_formula(value: &str) -> String {
-    if value
-        .trim_start_matches([' ', '\t', '\r', '\n'])
-        .starts_with(['=', '+', '-', '@'])
-        || value.starts_with(['\t', '\r', '\n'])
-    {
-        format!("'{value}")
-    } else {
-        value.into()
     }
 }
