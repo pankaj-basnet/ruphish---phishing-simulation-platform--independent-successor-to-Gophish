@@ -70,7 +70,9 @@ formula. That leading `'` is preserved on reimport — it is **not**
 automatically removed.
 
 Before saving a reimported group, review every cell that still carries a
-leading `'`, and correct it to the intended value. This matters most for
-**email addresses**: a row like `'+ops@example.test` is not a valid,
-deliverable address until the leading `'` is removed and the address is
-confirmed.
+leading `'`. This matters most for **email addresses**: a leading `'` on
+its own doesn't make an address invalid, since some mail systems do allow
+addresses that genuinely start with one. Before saving, compare protected
+email addresses with the originals you exported, and remove the leading
+apostrophe only if the export added it rather than the address actually
+starting with one.

@@ -1906,7 +1906,8 @@ fn group_csv_download_preserves_saved_order_protects_formulas_and_enforces_acces
     let created: Value = created_resp.json().unwrap();
     let group_id = created["id"].as_i64().unwrap();
 
-    // Create a non-admin reader (has `view_objects` by default via `role: "user"`).
+    // Create a non-admin reader, then restrict its role to ONLY `view_objects`
+    // so the test fails if the download endpoint accidentally requires write access.
     let reader_resp = client
         .post(format!("{base}/api/users/"))
         .bearer_auth("synthetic-bootstrap-token")
@@ -1921,6 +1922,26 @@ fn group_csv_download_preserves_saved_order_protects_formulas_and_enforces_acces
     assert_eq!(reader_resp.status(), 200);
     let reader_json: Value = reader_resp.json().unwrap();
     let reader_key = reader_json["api_key"].as_str().unwrap();
+
+    // Downgrade csv-reader from the built-in `user` role (which also grants
+    // modify_objects) to a synthetic role scoped to exactly `view_objects`.
+    database(
+        directory.path(),
+        "INSERT INTO roles(id,slug,name,description) VALUES(99,'read-only','Read only','Synthetic view-only role'); \
+        INSERT INTO role_permissions(role_id,permission_id) SELECT 99,id FROM permissions WHERE slug='view_objects'; \
+        UPDATE users SET role_id=99 WHERE username='csv-reader';",
+    );
+
+    let mut attempt_edit = created.clone();
+    attempt_edit["name"] = json!("Should Not Succeed");
+    let edit_resp = client
+        .put(format!("{base}/api/groups/{group_id}"))
+        .bearer_auth(reader_key)
+        .header("If-Match", format!("\"{}\"", created["revision"]))
+        .json(&attempt_edit)
+        .send()
+        .unwrap();
+    assert_eq!(edit_resp.status(), 403);
 
     // 2. Unauthenticated request must return 401 Unauthorized.
     let unauth = client
@@ -2027,23 +2048,12 @@ fn group_csv_download_preserves_saved_order_protects_formulas_and_enforces_acces
     let user_json: Value = user_resp.json().unwrap();
     let user_key = user_json["api_key"].as_str().unwrap();
 
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let pool = sqlx::SqlitePool::connect(&format!(
-            "sqlite:{}",
-            directory.path().join("installation.sqlite3").display()
-        ))
-        .await
-        .unwrap();
-        sqlx::query(
-            "DELETE FROM role_permissions \
-             WHERE role_id = (SELECT role_id FROM users WHERE username = 'no-read-user') \
-             AND permission_id = (SELECT id FROM permissions WHERE slug = 'view_objects')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
-    });
+    database(
+        directory.path(),
+        "DELETE FROM role_permissions \
+        WHERE role_id = (SELECT role_id FROM users WHERE username = 'no-read-user') \
+        AND permission_id = (SELECT id FROM permissions WHERE slug = 'view_objects');",
+    );
 
     let forbidden = client
         .get(format!("{base}/api/groups/{group_id}/download"))
