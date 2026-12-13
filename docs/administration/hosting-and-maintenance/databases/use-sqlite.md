@@ -40,4 +40,4 @@ Ruphish initializes an empty database and recognizes supported existing schemas 
 
 Supported SQLite upgrades create a verified pre-upgrade snapshot. That snapshot protects the upgrade point only; it is not a recurring backup of later work. Follow [Upgrade Ruphish](../upgrade-ruphish.md) and keep your own scheduled backups.
 
-Stop Gophish before a [Gophish conversion](../../../migration/migrate-the-database.md). Ruphish's startup coordination does not stop an older application from writing to the file.
+Stop Gophish before a [Gophish conversion](../../../migration/from-gophish/migrate-the-database.md). Ruphish's startup coordination does not stop an older application from writing to the file.

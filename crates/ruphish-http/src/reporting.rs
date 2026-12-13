@@ -124,7 +124,6 @@ async fn read(
                 name: r.name,
                 delivery: r.delivery,
                 counts: r.counts.into(),
-                historical_reported: r.historical_reported,
             })
             .collect(),
         events: a

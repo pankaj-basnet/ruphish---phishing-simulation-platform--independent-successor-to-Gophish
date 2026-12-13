@@ -6,7 +6,9 @@
   "outputDirectory": "dist",
   "ignoreCommand": "node tools/ignore-build.mjs",
   "redirects": [
-    { "source": "/:path((?!api(?:/|$))[^.]*[^/.])", "destination": "/:path/", "permanent": true }
+    { "source": "/:path((?!api(?:/|$))[^.]*[^/.])", "destination": "/:path/", "permanent": true },
+    { "source": "/docs/migration/:path((?:api|database|changes-to-review-before-migrating|migrate-the-database|using-the-new-interface|verification-and-rollback|what-happens-to-your-data)(?:/.*)?)", "destination": "/docs/migration/from-gophish/:path", "permanent": true },
+    { "source": "/docs/migration/upgrade-an-existing-ruphish-installation/", "destination": "/docs/migration/releases/", "permanent": true }
   ],
   "headers": [
     {

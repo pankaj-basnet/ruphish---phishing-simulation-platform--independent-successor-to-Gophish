@@ -7,15 +7,26 @@ use sqlx::{
 };
 use std::borrow::Cow;
 const BASELINE: &str = include_str!("../../../../migrations/postgres/1_baseline.sql");
+const REPORTING_PARTICIPANTS: &str =
+    include_str!("../../../../migrations/postgres/2_reporting_participants.sql");
 fn migrator() -> Migrator {
     Migrator {
-        migrations: Cow::Owned(vec![Migration::new(
-            1,
-            Cow::Borrowed("release baseline"),
-            MigrationType::Simple,
-            BASELINE.into_sql_str(),
-            false,
-        )]),
+        migrations: Cow::Owned(vec![
+            Migration::new(
+                1,
+                Cow::Borrowed("release baseline"),
+                MigrationType::Simple,
+                BASELINE.into_sql_str(),
+                false,
+            ),
+            Migration::new(
+                2,
+                Cow::Borrowed("reporting participants"),
+                MigrationType::Simple,
+                REPORTING_PARTICIPANTS.into_sql_str(),
+                false,
+            ),
+        ]),
         locking: false,
         ..Migrator::DEFAULT
     }
@@ -120,11 +131,11 @@ async fn verify(c: &mut PgConnection) -> Result<(), Error> {
             .fetch_one(&mut *c)
             .await
             .map_err(storage_error)?;
-    if !crate::observation_schema::matches(
-        &definition,
-        include_str!("../../../../migrations/postgres/1_baseline.sql"),
-        "ruphish",
-    ) {
+    if !definition
+        .trim()
+        .lines()
+        .eq(include_str!("history_view.sql").trim().lines())
+    {
         return Err(Error::UnsupportedSchema);
     }
     let expected: serde_json::Value =

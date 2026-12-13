@@ -123,4 +123,24 @@ fn recipient_rejections_uncertainty_and_exhaustion_do_not_become_profile_blocks(
     .unwrap();
     assert_eq!(exhausted.state, DeliveryState::Failed);
     assert_eq!(exhausted.code, "delivery_retry_exhausted");
+    let completed = delivery_update(
+        DeliveryState::Submitting,
+        true,
+        0,
+        1000,
+        &Err(DeliveryFailure::new(
+            FailureKind::Retryable,
+            Stage::Acceptance,
+            Some(451),
+        )),
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        completed.state,
+        DeliveryState::Failed,
+        "a completed campaign retries nothing"
+    );
+    assert_eq!(completed.code, "smtp_temporary_rejection");
+    assert_eq!(completed.next, 1000);
 }

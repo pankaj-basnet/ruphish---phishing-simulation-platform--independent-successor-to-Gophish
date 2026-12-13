@@ -70,7 +70,9 @@ async fn contract(db: &Database, inspect: &mut Inspector) {
     assert_eq!(own.revision, previous + 1);
     assert_eq!(repo.webhook(ADMIN, own.id).await.unwrap().name, own.name);
     assert!(repo.webhook(OWNER, own.id).await.unwrap().has_secret);
-    inspect.execute("INSERT INTO campaigns(id,user_id,name,status) VALUES(41,1,'Other creator','In progress'); INSERT INTO results(id,campaign_id,user_id,r_id,email,status) VALUES(41,41,1,'other-owner','person@example.test','Email Sent'); INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,source) VALUES(41,41,41,'person@example.test','2026-01-01T00:00:00Z','link_clicked','public'); DELETE FROM ruphish_webhook_jobs; INSERT INTO ruphish_webhook_jobs(webhook_id,revision,event_id) SELECT webhook_id,revision,41 FROM ruphish_webhook_state;").await;
+    inspect.execute("INSERT INTO campaigns(id,user_id,name,status) VALUES(41,1,'Other creator','In progress'); INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(41,41,1,'other-owner','person@example.test');").await;
+    inspect.attribute_audience().await;
+    inspect.execute("INSERT INTO events(id,campaign_id,participant_id,time,kind,source) SELECT 41,41,participant_id,'2026-01-01T00:00:00Z','link_clicked','public' FROM ruphish_participant_recipients WHERE result_id=41; DELETE FROM ruphish_webhook_jobs; INSERT INTO ruphish_webhook_jobs(webhook_id,revision,event_id) SELECT webhook_id,revision,41 FROM ruphish_webhook_state;").await;
     // Configuration ownership does not bind delivery to the creator's session or campaigns.
     let locked = accounts
         .write(
@@ -156,6 +158,42 @@ async fn contract(db: &Database, inspect: &mut Inspector) {
     }
 }
 
+/// A webhook another claimer holds does not stall delivery to other webhooks with due work.
+async fn held_webhook_leaves_others_deliverable(db: &Database, inspect: &mut Inspector) {
+    inspect.execute("INSERT INTO users(id,username,hash,api_key,role_id,password_change_required,account_locked) VALUES(1,'admin','hash','admin-key',1,FALSE,FALSE); INSERT INTO ruphish_auth_state VALUES(1,0); UPDATE ruphish_settings SET webhooks_enabled=TRUE;").await;
+    let repo = db.integrations();
+    for _ in 0..2 {
+        repo.save_webhook(ADMIN, None, edit(None)).await.unwrap();
+    }
+    inspect.execute("INSERT INTO campaigns(id,user_id,name,status) VALUES(41,1,'Held','In progress'); INSERT INTO events(id,campaign_id,time,kind,source) VALUES(41,41,'2026-01-01T00:00:00Z','campaign_created','application'); DELETE FROM ruphish_webhook_jobs; INSERT INTO ruphish_webhook_jobs(webhook_id,revision,event_id) SELECT webhook_id,revision,41 FROM ruphish_webhook_state;").await;
+    // Every claimer orders candidates alike, so the earliest webhook is the one each tries first.
+    let held = inspect
+        .scalar("SELECT webhook_id FROM ruphish_webhook_jobs ORDER BY due,id LIMIT 1")
+        .await;
+    inspect
+        .execute(&format!(
+            "BEGIN; SELECT id FROM webhooks WHERE id={held} FOR UPDATE"
+        ))
+        .await;
+    repo.deliver_webhooks().await.unwrap();
+    inspect.execute("COMMIT").await;
+    let finished = |comparison: &str| {
+        format!(
+            "SELECT count(*) FROM ruphish_webhook_attempts a JOIN ruphish_webhook_jobs j ON j.id=a.job_id WHERE a.finished IS NOT NULL AND j.webhook_id{comparison}{held}"
+        )
+    };
+    assert_eq!(
+        inspect.scalar(&finished("<>")).await,
+        1,
+        "the other webhook delivers"
+    );
+    assert_eq!(
+        inspect.scalar(&finished("=")).await,
+        0,
+        "the held webhook waits"
+    );
+}
+
 #[tokio::test]
 async fn sqlite_webhook_ownership() {
     let dir = tempfile::tempdir().unwrap();
@@ -196,6 +234,35 @@ async fn postgres_webhook_ownership() {
         .unwrap();
     let mut inspect = Inspector::Postgres(postgres_inspect(&config).await);
     contract(&db, &mut inspect).await;
+    drop(inspect);
+    db.close().await;
+    postgres_cleanup(&mut admin, &config).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires canonical MySQL fixture"]
+async fn mysql_held_webhook_leaves_others_deliverable() {
+    let (connection, config) = fixture().await;
+    let db = database::open(Config::MySql(config.clone()), Policy::default())
+        .await
+        .unwrap();
+    let mut inspect = Inspector::Mysql(connection);
+    held_webhook_leaves_others_deliverable(&db, &mut inspect).await;
+    db.close().await;
+    inspect
+        .execute(&format!("DROP DATABASE `{}`", config.database))
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "Requires canonical PostgreSQL fixture"]
+async fn postgres_held_webhook_leaves_others_deliverable() {
+    let (mut admin, config) = postgres_fixture().await;
+    let db = database::open(Config::Postgres(config.clone()), Policy::default())
+        .await
+        .unwrap();
+    let mut inspect = Inspector::Postgres(postgres_inspect(&config).await);
+    held_webhook_leaves_others_deliverable(&db, &mut inspect).await;
     drop(inspect);
     db.close().await;
     postgres_cleanup(&mut admin, &config).await;

@@ -65,6 +65,8 @@ pub struct Create {
     pub policy: Overrides,
     /// Caller-scoped launch key and canonical request digest.
     pub idempotency: Option<(String, String)>,
+    /// Reporting identity mode, fixed with the audience.
+    pub reporting: crate::reporting::Mode,
 }
 /// Immutable selection metadata retained after consuming a group's recipients.
 pub struct PreparedGroup {
@@ -105,7 +107,7 @@ pub struct Prepared {
     /// Effective first due time.
     pub launch: i64,
 }
-/// Persistent recipient outcome, preserving the legacy result shape.
+/// Campaign recipient with its delivery; status and dates are derived by [`Campaign::progress`].
 pub struct RecipientResult {
     /// Stable campaign-recipient identity.
     pub id: i64,
@@ -113,20 +115,21 @@ pub struct RecipientResult {
     pub rid: String,
     /// Immutable campaign recipient attributes.
     pub recipient: crate::resources::Recipient,
-    /// Legacy result status, projected from delivery and engagement.
-    pub status: String,
-    /// Last recorded address.
-    pub ip: String,
-    /// Last recorded latitude.
-    pub latitude: f64,
-    /// Last recorded longitude.
-    pub longitude: f64,
-    /// Reported independently of progression.
-    pub reported: bool,
-    /// Stored legacy timestamp.
-    pub send_date: String,
-    /// Stored modification timestamp.
-    pub modified_date: String,
+    /// Current state of the recipient's delivery, the only delivery authority.
+    pub delivery: DeliveryState,
+    /// Scheduled, next or last delivery time in UTC seconds.
+    pub due: i64,
+}
+/// A recipient's Gophish-compatible progress, derived from its delivery and recorded events.
+pub struct Progress {
+    /// Engagement evidence from the recipient's events.
+    pub evidence: ruphish_domain::reporting::Observations,
+    /// Legacy result status from [`recipient_status`].
+    pub status: &'static str,
+    /// Delivery due time in UTC seconds.
+    pub send_date: i64,
+    /// Latest recorded recipient event in UTC seconds, or the campaign creation time.
+    pub modified_date: Option<i64>,
 }
 /// Committed campaign history, with string-encoded legacy detail JSON.
 pub struct Event {
@@ -178,28 +181,65 @@ pub struct Campaign {
     pub events: Vec<Event>,
     /// Effective immutable capture defaults/overrides.
     pub policy: Option<InteractionPolicy>,
+    /// Reporting identity mode; campaigns without recorded policy are identified.
+    pub reporting: crate::reporting::Mode,
 }
 impl Campaign {
-    /// Derive summary counts from recorded events, never the lossy latest status.
-    /// Ambiguous historical addresses remain unassigned, as in analysis.
-    pub fn progression(&self) -> [i64; 5] {
-        use ruphish_domain::reporting::{Observations, Progression};
-        let mut recipients: std::collections::HashMap<_, _> = self
+    /// Each recipient's progress from its delivery and recorded events, the only authorities
+    /// for delivery and engagement. Ambiguous historical addresses remain unassigned, as in
+    /// analysis.
+    pub fn progress(&self, now: i64) -> std::collections::HashMap<i64, Progress> {
+        let mut history: std::collections::HashMap<_, _> = self
             .results
             .iter()
-            .map(|result| (result.id, Observations::default()))
+            .map(|result| (result.id, Recorded::default()))
             .collect();
         for event in &self.events {
-            if let Some(evidence) = event.recipient_id.and_then(|id| recipients.get_mut(&id)) {
-                evidence.record(&event.message, false);
+            if let Some(recorded) = event.recipient_id.and_then(|id| history.get_mut(&id)) {
+                recorded.evidence.record(&event.message, false);
+                if let Ok(time) = crate::datetime::parse_stored(&event.time) {
+                    recorded.latest = recorded.latest.max(Some(time.as_second()));
+                }
             }
         }
-        let mut summary = Progression::default();
-        for evidence in recipients.into_values() {
-            summary.include(evidence, 1);
-        }
-        summary.counts
+        let created = crate::datetime::parse_stored(&self.created)
+            .ok()
+            .map(|time| time.as_second());
+        self.results
+            .iter()
+            .filter_map(|result| {
+                let recorded = history.remove(&result.id)?;
+                Some((
+                    result.id,
+                    Progress {
+                        status: recipient_status(
+                            result.delivery,
+                            result.due,
+                            now,
+                            &recorded.evidence,
+                        ),
+                        evidence: recorded.evidence,
+                        send_date: result.due,
+                        modified_date: recipient_modified(recorded.latest, created),
+                    },
+                ))
+            })
+            .collect()
     }
+}
+/// Summary counts derived from the same evidence as each recipient's progress.
+pub fn progression(progress: &std::collections::HashMap<i64, Progress>) -> [i64; 5] {
+    let mut summary = ruphish_domain::reporting::Progression::default();
+    for recipient in progress.values() {
+        summary.include(recipient.evidence, 1);
+    }
+    summary.counts
+}
+/// What one recipient's events record.
+#[derive(Default)]
+struct Recorded {
+    evidence: ruphish_domain::reporting::Observations,
+    latest: Option<i64>,
 }
 /// One current queue owner, invalidated by generation change or cancellation.
 pub struct Claim {

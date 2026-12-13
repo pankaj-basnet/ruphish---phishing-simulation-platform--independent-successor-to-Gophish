@@ -7,11 +7,11 @@ sidebar:
 
 An upgrade replaces the Ruphish binary or Docker image while keeping the existing database and configuration. Supported database changes run automatically at startup; there is no separate migration command or directory to copy.
 
-For an existing Gophish installation, use [Migration from Gophish](../../migration/migrate-the-database.md) instead. Changing from SQLite to a server database is also a separate data-movement task; changing `db_name` does not perform it.
+For an existing Gophish installation, use [Migration from Gophish](../../migration/from-gophish/migrate-the-database.md) instead. Changing from SQLite to a server database is also a separate data-movement task; changing `db_name` does not perform it.
 
 ## Prepare
 
-1. Read the target release's notes for compatibility requirements and configuration changes.
+1. Read the [release upgrade](../../migration/releases/index.md) page of every release after your current version for required actions, client changes, and checks.
 2. Record the current version with `ruphish --version`, or inspect the current Docker image with `docker compose images ruphish`. Keep the old executable or image available for recovery.
 3. Plan a maintenance window. Ruphish and campaign links are unavailable while the service is stopped.
 4. Stop every application process using the database, including separate administration or campaign processes.
@@ -90,4 +90,4 @@ Ruphish checks migration history and schema consistency. It accepts recognized s
 
 SQLite upgrades can create a verified `ruphish-pre-upgrade-*.sqlite3` recovery snapshot. Server databases need operator-managed backups. Preserve any recovery path or conversion records reported by startup.
 
-To roll back after a database change, stop the new version and restore the pre-upgrade database, configuration, and matching application release together. Do not assume that an older executable can read a database already changed by a newer one. For Gophish-specific transformations and recovery records, see [Migration verification and rollback](../../migration/verification-and-rollback.md).
+To roll back after a database change, stop the new version and restore the pre-upgrade database, configuration, and matching application release together. Do not assume that an older executable can read a database already changed by a newer one. For Gophish-specific transformations and recovery records, see [Migration verification and rollback](../../migration/from-gophish/verification-and-rollback.md).

@@ -267,7 +267,7 @@ impl MailboxQueue for Integrations {
         if let Ok((rid, origin)) = identified {
             let rows = sqlx::query(
                 r#"
-                SELECT r.id,r.campaign_id,r.email,c.url
+                SELECT r.id,r.campaign_id,c.url
                 FROM results r
                 JOIN campaigns c ON c.id=r.campaign_id
                 AND c.user_id=r.user_id
@@ -287,15 +287,13 @@ impl MailboxQueue for Integrations {
                             .map_err(|_| "mailbox_storage_failed")?,
                         r.try_get::<i64, _>("campaign_id")
                             .map_err(|_| "mailbox_storage_failed")?,
-                        r.try_get::<String, _>("email")
-                            .map_err(|_| "mailbox_storage_failed")?,
                     ));
                     code = "matched";
                 }
             }
         }
         if existing.is_none() {
-            if let Some((_, campaign, _)) = &result
+            if let Some((_, campaign)) = &result
                 && !crate::database::mysql::locks::campaign(&mut tx, *campaign, false)
                     .await
                     .map_err(|_| "mailbox_storage_failed")?
@@ -303,7 +301,7 @@ impl MailboxQueue for Integrations {
                 result = None;
                 code = "mailbox_unmatched";
             }
-            if let Some((_, campaign, _)) = &result {
+            if let Some((_, campaign)) = &result {
                 let status: String = sqlx::query_scalar("SELECT status FROM campaigns WHERE id=?")
                     .bind(campaign)
                     .fetch_one(&mut *tx)
@@ -314,7 +312,7 @@ impl MailboxQueue for Integrations {
                     code = "mailbox_campaign_closed";
                 }
             }
-            if let Some((result, campaign, email)) = &result {
+            if let Some((result, campaign)) = &result {
                 sqlx::query("SELECT id FROM results WHERE id=? FOR UPDATE")
                     .bind(result)
                     .fetch_optional(&mut *tx)
@@ -322,30 +320,19 @@ impl MailboxQueue for Integrations {
                     .map_err(|_| "mailbox_storage_failed")?;
                 let stamp =
                     ruphish_application::datetime::utc(ruphish_application::datetime::now());
-                let event = sqlx::query(
-                    r#"
-                INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id)
-                VALUES(?,?,?,'email_reported','',?)
-            "#,
+                let subject = crate::database::mysql::participants::subject(
+                    &mut tx,
+                    ruphish_domain::reporting::CampaignId::new(*campaign),
+                    ruphish_domain::reporting::RecipientId::new(*result),
                 )
-                .bind(campaign)
-                .bind(email)
-                .bind(&stamp)
-                .bind(result)
-                .execute(&mut *tx)
                 .await
-                .map_err(|_| "mailbox_storage_failed")?
-                .insert_id()
                 .map_err(|_| "mailbox_storage_failed")?;
-                crate::database::mysql::events::publish(&mut tx, event, "mailbox")
-                    .await
-                    .map_err(|_| "mailbox_storage_failed")?;
-                sqlx::query("UPDATE results SET reported=1,modified_date=? WHERE id=?")
-                    .bind(stamp)
-                    .bind(result)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| "mailbox_storage_failed")?;
+                crate::database::mysql::events::record(
+                    &mut tx,
+                    &crate::database::events::NewEvent::reported(subject, &stamp),
+                )
+                .await
+                .map_err(|_| "mailbox_storage_failed")?;
             }
             sqlx::query("INSERT INTO ruphish_mailbox_messages VALUES(?,?,?,?,?,0)")
                 .bind(c.id)

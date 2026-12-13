@@ -28,4 +28,4 @@ For a first trial on your own computer, use [Install Ruphish](../../getting-star
 | Recover data or test a backup | [Back up and restore](back-up-and-restore.md) |
 | Diagnose a startup, connection, or delivery problem | [Troubleshooting](troubleshoot-the-installation.md) |
 
-Application accounts and feature switches belong to [Team administration](../team-administration/index.md). Moving an existing Gophish database to Ruphish has its own [migration guide](../../migration/migrate-the-database.md).
+Application accounts and feature switches belong to [Team administration](../team-administration/index.md). Moving an existing Gophish database to Ruphish has its own [migration guide](../../migration/from-gophish/migrate-the-database.md).

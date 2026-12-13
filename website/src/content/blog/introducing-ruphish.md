@@ -35,9 +35,9 @@ However, Ruphish is not a drop-in replacement for Gophish. I originally aimed to
 - **Careful and safe tracking:** Unlike Gophish, Ruphish does not collect recipients' credentials. The built-in submission collector records interactions and whether a password was entered, but never the entered usernames, passwords, one-time codes or other form values. This prevents harm by design. The [participant-data guide](/docs/user-guide/results/participant-data/) describes the model and its limits.
 - **Improved campaign results:** Ruphish restructured how interaction events are tracked and stored. This allows for an improved results analysis with a dashboard for each campaign, per-recipient timelines and an export for your own analysis.
 - **Shared installations:** Resources, drafts, campaigns and results are shared across a Ruphish installation instead of belonging to individual users. Account permissions decide what each person can do.
-- **A new interface and API:** Familiar API paths can have different inputs, responses and permissions, so existing integrations need review. The [API migration guide](/docs/migration/api/) compares the endpoints.
+- **A new interface and API:** Familiar API paths can have different inputs, responses and permissions, so existing integrations need review. The [API migration guide](/docs/migration/from-gophish/api/) compares the endpoints.
 
-If you run Gophish today, the [migration guide](/docs/migration/) explains how to bring a supported SQLite or MySQL database into Ruphish and what to review before you switch.
+If you run Gophish today, the [migration guide](/docs/migration/from-gophish/) explains how to bring a supported SQLite or MySQL database into Ruphish and what to review before you switch.
 
 ## Try it
 

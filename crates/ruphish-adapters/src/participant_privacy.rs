@@ -1,5 +1,5 @@
 //! Rebuild metadata through the closed observation representation.
-use ruphish_domain::events::Metadata;
+use ruphish_domain::events::{DeliveryCode, Metadata, Resolution};
 use serde_json::Value;
 
 /// Unknown keys, malformed types and arbitrary payloads never cross this boundary.
@@ -24,10 +24,23 @@ pub(crate) fn details(source: &str) -> String {
         action,
         actor,
     };
-    serde_json::to_string(&safe)
-        .ok()
-        .filter(|value| value != "{}")
-        .unwrap_or_default()
+    encode(&safe).unwrap_or_default()
+}
+
+/// Stored form of closed metadata; an observation without fields is stored empty.
+pub(crate) fn encode(metadata: &Metadata) -> Result<String, serde_json::Error> {
+    let text = serde_json::to_string(metadata)?;
+    Ok(if text == "{}" { String::new() } else { text })
+}
+
+/// Classify a stable delivery reason; reasons outside the closed schema are not recorded.
+pub(crate) fn delivery_code(code: &str) -> Option<DeliveryCode> {
+    serde_json::from_value(Value::String(code.to_owned())).ok()
+}
+
+/// Classify a validated reconciliation action for the closed schema.
+pub(crate) fn resolution(action: &str) -> Option<Resolution> {
+    serde_json::from_value(Value::String(action.to_owned())).ok()
 }
 
 /// Decode only the closed request categories, independently of editable event metadata.

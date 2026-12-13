@@ -49,7 +49,7 @@ async fn startup_snapshot_includes_committed_wal_records_and_never_resets_queue_
         .fetch_one(&mut connection)
         .await
         .unwrap();
-        assert_eq!(version, if file == &path { 1 } else { 20201201000000 });
+        assert_eq!(version, if file == &path { 2 } else { 20201201000000 });
         connection.close().await.unwrap();
     }
     writer.close().await.unwrap();

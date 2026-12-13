@@ -8,6 +8,7 @@ Development previews have short notes on GitHub Releases. This changelog records
 
 - Enforce bounded JSON object requests (by [@srothgan](https://github.com/srothgan) in #149).
 - Add CSV downloads for saved recipient groups (by [@pankaj-basnet](https://github.com/pankaj-basnet) in #139).
+- Record campaign results through campaign reporting participants and derive recipient status from delivery and events; see [Upgrade to 0.2.0](https://ruphish.com/docs/migration/releases/0-2-0/) before upgrading (by [@srothgan](https://github.com/srothgan) in #150).
 
 ### Dependencies
 

@@ -2,6 +2,7 @@
 //! never reads entered participant values: credentials-entered counts only the
 //! stored password-presence boolean.
 use ruphish_application::{auth::Identity, overview::*, resources::Error};
+use ruphish_domain::campaign::DeliveryState;
 use sqlx::{MySqlPool, Row};
 
 /// Dashboard reads share the startup pool.
@@ -99,14 +100,22 @@ impl Repository for Overview {
         .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;
+        // The domain owns which delivery states are problems.
+        let [failed, unknown, blocked] = DeliveryState::PROBLEMS.map(DeliveryState::as_str);
         let delivery_problems: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM ruphish_delivery d JOIN campaigns c ON c.id=d.campaign_id \
-             WHERE c.status!='Completed' AND d.state IN ('failed','blocked','unknown')",
+             WHERE c.status!='Completed' AND d.state IN (?,?,?)",
         )
+        .bind(failed)
+        .bind(unknown)
+        .bind(blocked)
         .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;
-        let campaign_ids: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT c.id FROM campaigns c JOIN ruphish_delivery d ON d.campaign_id=c.id WHERE c.status!='Completed' AND d.state IN ('failed','blocked','unknown') ORDER BY c.id LIMIT 10")
+        let campaign_ids: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT c.id FROM campaigns c JOIN ruphish_delivery d ON d.campaign_id=c.id WHERE c.status!='Completed' AND d.state IN (?,?,?) ORDER BY c.id LIMIT 10")
+            .bind(failed)
+            .bind(unknown)
+            .bind(blocked)
             .fetch_all(&mut *tx).await.map_err(storage)?;
         let next_launch = sqlx::query(
             "SELECT id,name,launch_date FROM campaigns \

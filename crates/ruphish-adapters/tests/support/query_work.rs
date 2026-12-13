@@ -52,12 +52,31 @@ impl Inspector {
         }
     }
 
+    /// Gives raw-seeded recipients the participants launch would have allocated.
+    pub(super) async fn attribute_audience(&mut self) {
+        let sql = match self {
+            Self::Sqlite(_) => super::seeded_audience::SQLITE,
+            Self::Mysql(_) => super::seeded_audience::MYSQL,
+            Self::Postgres(_) => super::seeded_audience::POSTGRES,
+        };
+        self.execute(sql).await;
+    }
+
     pub(super) async fn scalar(&mut self, sql: &str) -> i64 {
         let sql = sqlx::AssertSqlSafe(sql.to_owned());
         match self {
             Self::Sqlite(c) => sqlx::query_scalar(sql).fetch_one(c).await.unwrap(),
             Self::Mysql(c) => sqlx::query_scalar(sql).fetch_one(c).await.unwrap(),
             Self::Postgres(c) => sqlx::query_scalar(sql).fetch_one(c).await.unwrap(),
+        }
+    }
+
+    pub(super) async fn texts(&mut self, sql: &str) -> Vec<String> {
+        let sql = sqlx::AssertSqlSafe(sql.to_owned());
+        match self {
+            Self::Sqlite(c) => sqlx::query_scalar(sql).fetch_all(c).await.unwrap(),
+            Self::Mysql(c) => sqlx::query_scalar(sql).fetch_all(c).await.unwrap(),
+            Self::Postgres(c) => sqlx::query_scalar(sql).fetch_all(c).await.unwrap(),
         }
     }
 
@@ -505,15 +524,16 @@ async fn fairness(inspect: &mut Inspector) {
     inspect.seed_numbers(100_000).await;
     inspect.execute("INSERT INTO campaigns(id,user_id,name,status,smtp_id) VALUES(10,1,'first','In progress',10),(11,1,'second','In progress',11),(12,1,'future','Queued',12),(20,2,'unrelated','Completed',20),(21,1,'busy','In progress',11);
         INSERT INTO smtp(id,user_id,name,modified_date) VALUES(10,1,'first','rev'),(11,1,'second','rev'),(12,1,'future','rev');
-        INSERT INTO results(id,campaign_id,user_id,email,status) VALUES(10,10,1,'first@example.test','Scheduled'),(11,11,1,'second@example.test','Scheduled'),(12,10,1,'accepted1@example.test','Scheduled'),(13,11,1,'accepted2@example.test','Scheduled'),(14,12,1,'future@example.test','Scheduled');
+        INSERT INTO results(id,campaign_id,user_id,email) VALUES(10,10,1,'first@example.test'),(11,11,1,'second@example.test'),(12,10,1,'accepted1@example.test'),(13,11,1,'accepted2@example.test'),(14,12,1,'future@example.test');
         INSERT INTO ruphish_delivery(result_id,campaign_id,state,due,last_claim) VALUES(10,10,'ready',100,1),(11,11,'retry',100,5),(12,10,'accepted',100,900),(13,11,'accepted',100,500),(14,12,'ready',10000,0);
         INSERT INTO ruphish_domains(id,owner_id,name,origin,hostname,enabled,challenge,challenge_expires,verified_until,checked_at) VALUES(10,1,'first','https://first.example.test','first.example.test',TRUE,'proof',100000,100000,1000),(11,1,'second','https://second.example.test','second.example.test',TRUE,'proof',100000,100000,1000);
         INSERT INTO ruphish_campaign_domains VALUES(10,10),(11,11),(12,10);").await;
+    inspect.attribute_audience().await;
     let mut samples = Vec::new();
     for size in [0, 10_000, 100_000] {
         if size > 0 {
             inspect.execute("DELETE FROM ruphish_delivery WHERE result_id>100; DELETE FROM results WHERE id>100;").await;
-            inspect.execute(&format!("INSERT INTO results(id,campaign_id,user_id,email,status) SELECT n+100,20,2,'history@example.test','Email Sent' FROM work_numbers WHERE n<={size};
+            inspect.execute(&format!("INSERT INTO results(id,campaign_id,user_id,email) SELECT n+100,20,2,'history@example.test' FROM work_numbers WHERE n<={size};
                 INSERT INTO ruphish_delivery(result_id,campaign_id,state,due,last_claim) SELECT n+100,20,'accepted',100,9999 FROM work_numbers WHERE n<={size};")).await;
         }
         inspect

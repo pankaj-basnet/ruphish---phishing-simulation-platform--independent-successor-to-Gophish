@@ -13,15 +13,18 @@ INSERT INTO campaigns(id,user_id,name,url,status,launch_date) VALUES
 (102,2,'Later send','https://training.test/','Emails Sent','2026-09-01T00:00:00Z'),
 (103,2,'Closed','https://training.test/','Completed','2026-08-01T00:00:00Z'),
 (104,1,'Unsent','https://training.test/','Queued','2026-07-01T00:00:00Z');
-INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported,modified_date) VALUES
-(101,101,2,'earlier','one@example.test','Email Sent',FALSE,'2026-10-10T07:00:00Z'),
-(102,102,2,'later','two@example.test','Email Sent',FALSE,'2026-10-10T08:00:00Z'),
-(103,103,2,'closed','three@example.test','Email Sent',FALSE,'2026-08-01T00:00:00Z');
-INSERT INTO events(campaign_id,recipient_id,email,time,kind,source) VALUES
-(101,101,'one@example.test','2026-10-10T09:00:00+02:00','email_sent','application'),
-(102,102,'two@example.test','2026-10-10T08:00:00Z','email_sent','application'),
-(103,103,'three@example.test','2026-08-01T00:00:00Z','email_sent','application'),
-(101,101,'one@example.test','2026-01-01T00:00:00Z','email_sent','operator');
+INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES
+(101,101,2,'earlier','one@example.test'),
+(102,102,2,'later','two@example.test'),
+(103,103,2,'closed','three@example.test');
+";
+/// Each recipient's sends, recorded once the audience has participants.
+const SENDS: &str = "
+INSERT INTO events(campaign_id,participant_id,time,kind,source) SELECT v.campaign_id,l.participant_id,v.time,'email_sent',v.source FROM (
+SELECT 101 AS campaign_id,'2026-10-10T09:00:00+02:00' AS time,'application' AS source
+UNION ALL SELECT 102,'2026-10-10T08:00:00Z','application'
+UNION ALL SELECT 103,'2026-08-01T00:00:00Z','application'
+UNION ALL SELECT 101,'2026-01-01T00:00:00Z','operator') v JOIN ruphish_participant_recipients l ON l.result_id=v.campaign_id;
 ";
 
 fn edit(port: u16, revision: Option<i64>) -> MailboxEdit {
@@ -68,6 +71,8 @@ async fn contract(config: Config, inspect: &mut Inspector) {
         .await
         .unwrap();
     inspect.execute(SEED).await;
+    inspect.attribute_audience().await;
+    inspect.execute(SENDS).await;
     let peer = mailbox::Mailbox::new();
     {
         let mut state = peer.state.lock().unwrap();
@@ -205,7 +210,6 @@ async fn contract(config: Config, inspect: &mut Inspector) {
             .await,
         0
     );
-    assert_eq!(inspect.scalar("SELECT count(*) FROM results WHERE id=103 AND reported=FALSE AND modified_date='2026-08-01T00:00:00Z'").await, 1);
     assert_eq!(inspect.scalar("SELECT count(*) FROM ruphish_mailbox_messages WHERE uid=2 AND code='mailbox_campaign_closed' AND acknowledged=FALSE").await, 1);
     assert_eq!(
         inspect
@@ -262,6 +266,15 @@ async fn contract(config: Config, inspect: &mut Inspector) {
             .scalar("SELECT count(*) FROM events WHERE campaign_id=101 AND kind='email_reported'")
             .await,
         2
+    );
+    // A mailbox report is stored for the reporting participant.
+    assert_eq!(
+        inspect
+            .scalar(
+                "SELECT count(*) FROM events WHERE kind='email_reported' AND participant_id IS NULL"
+            )
+            .await,
+        0
     );
     // Completion and report persistence may win in either order, but no report can commit afterward.
     peer.state

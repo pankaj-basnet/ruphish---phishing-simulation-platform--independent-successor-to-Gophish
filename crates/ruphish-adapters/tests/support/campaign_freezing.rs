@@ -180,6 +180,27 @@ pub(super) async fn exercise(
         .unwrap()
         .items[0]
         .due;
+    // The retry is dated by its due time; the earlier recorded visit outranks its status.
+    let (campaign_id, retried) = (launched.id, retry.result_id);
+    let progress = |at: i64| {
+        let campaigns = &campaigns;
+        async move {
+            let read = campaigns.get(actor, campaign_id).await.unwrap();
+            let delivery = read
+                .results
+                .iter()
+                .find(|r| r.id == retried)
+                .unwrap()
+                .delivery;
+            let p = &read.progress(at)[&retried];
+            (delivery, p.status, p.send_date, p.modified_date)
+        }
+    };
+    let (delivery, status, send_date, _) = progress(now + 61).await;
+    assert_eq!(
+        (delivery, status, send_date),
+        (campaign::DeliveryState::Retry, "Clicked Link", due)
+    );
     let retry = campaigns.claim(due).await.unwrap().unwrap();
     assert_eq!(&retry.message.template, expected_template);
     assert_eq!(
@@ -189,6 +210,15 @@ pub(super) async fn exercise(
     assert_eq!(retry.message.profile.password, "second-secret");
     assert!(campaigns.arm(&retry, due).await.unwrap());
     campaigns.finish(&retry, Ok(()), due).await.unwrap();
+    assert_eq!(
+        progress(due).await,
+        (
+            campaign::DeliveryState::Accepted,
+            "Clicked Link",
+            due,
+            Some(due)
+        )
+    );
     // A concurrent edit either follows the snapshot or invalidates the reviewed launch.
     let mut contender = resources
         .get(actor, Kind::Template, template.id)

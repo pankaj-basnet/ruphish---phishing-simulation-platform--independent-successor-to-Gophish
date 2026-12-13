@@ -76,6 +76,13 @@ pub enum DeliveryState {
     Cancelled,
 }
 impl DeliveryState {
+    /// States that need operator attention whatever the recipient's engagement: a permanent
+    /// failure, an uncertain outcome, or a block.
+    pub const PROBLEMS: [Self; 3] = [Self::Failed, Self::Unknown, Self::Blocked];
+    /// Whether this delivery needs operator attention, as defined by [`Self::PROBLEMS`].
+    pub fn is_problem(self) -> bool {
+        Self::PROBLEMS.contains(&self)
+    }
     /// Decode the stored identifier; invalid state is not silently defaulted.
     pub fn from_stored(value: &str) -> Option<Self> {
         match value {

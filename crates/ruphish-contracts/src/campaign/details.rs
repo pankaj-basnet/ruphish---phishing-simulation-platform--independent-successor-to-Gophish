@@ -67,12 +67,6 @@ pub struct Recipient {
     pub recipient: resource::Recipient,
     /// Current engagement projection, distinct from delivery state.
     pub status: String,
-    /// Sanitized historical address.
-    pub ip: String,
-    /// Sanitized historical latitude.
-    pub latitude: f64,
-    /// Sanitized historical longitude.
-    pub longitude: f64,
     /// Independent reported flag.
     pub reported: bool,
     /// Scheduled send timestamp, or explicitly unknown.

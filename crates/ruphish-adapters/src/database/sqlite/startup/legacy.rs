@@ -122,7 +122,7 @@ pub(in crate::database::sqlite) async fn convert(
     sqlx::raw_sql("PRAGMA secure_delete=ON; DROP TABLE goose_db_version;")
         .execute(&mut *c)
         .await?;
-    migrations::initialize(c).await?;
+    migrations::baseline(c).await?;
     if source.contains_key("roles") {
         sqlx::raw_sql("DELETE FROM role_permissions; DELETE FROM permissions; DELETE FROM roles;")
             .execute(&mut *c)
@@ -141,8 +141,7 @@ pub(in crate::database::sqlite) async fn convert(
         let mut values = Vec::new();
         for name in &fields {
             let value=match (table.as_str(),name.as_str()) {
-                ("events","metadata") | ("results","ip") => Some("''".into()),
-                ("results","latitude"|"longitude") => Some("0".into()),
+                ("events","metadata") => Some("''".into()),
                 ("events","kind") => Some("CASE message WHEN 'Campaign Created' THEN 'campaign_created' WHEN 'Email Sent' THEN 'email_sent' WHEN 'Error Sending Email' THEN 'email_error' WHEN 'Email Opened' THEN 'email_opened' WHEN 'Clicked Link' THEN 'link_clicked' WHEN 'Submitted Data' THEN 'form_submitted' WHEN 'Email Reported' THEN 'email_reported' WHEN 'Delivery reconciled' THEN 'delivery_reconciled' ELSE message END".into()),
                 ("events","source") => Some("'legacy'".into()),
                 ("events","recipient_id") => Some("(SELECT min(r.id) FROM gophish_results r WHERE r.campaign_id=gophish_events.campaign_id AND r.email=gophish_events.email HAVING count(*)=1)".into()),
@@ -150,7 +149,6 @@ pub(in crate::database::sqlite) async fn convert(
                 ("results","status") if version<20170104220731 => Some("CASE WHEN status='Success' AND EXISTS(SELECT 1 FROM gophish_events e WHERE e.campaign_id=gophish_results.campaign_id AND e.email=gophish_results.email AND e.message='Submitted Data') THEN 'Submitted Data' WHEN status='Success' AND EXISTS(SELECT 1 FROM gophish_events e WHERE e.campaign_id=gophish_results.campaign_id AND e.email=gophish_results.email AND e.message='Clicked Link') THEN 'Clicked Link' ELSE status END".into()),
                 ("campaigns","smtp_id") if version<20160227180335 => Some("(SELECT smtp_id FROM gophish_smtp WHERE campaign_id=gophish_campaigns.id)".into()),
                 ("campaigns","launch_date") if !known.contains(name) => Some(instant("created_date",version)),
-                ("results","modified_date") if !known.contains(name) => Some(instant("(SELECT max(time) FROM gophish_events e WHERE e.email=gophish_results.email AND e.campaign_id=gophish_results.campaign_id)",version)),
                 _ if known.contains(name) => Some(if matches!(name.as_str(),"created_date"|"completed_date"|"launch_date"|"modified_date"|"time") { instant(&format!("\"{name}\""),version) } else { format!("\"{name}\"") }),
                 _ => None,
             };

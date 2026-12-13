@@ -266,16 +266,8 @@ export function seed(db, now = Math.floor(Date.now() / 1000)) {
         );
       }
       for (const r of results) {
-        const status =
-          r.state === 'failed'
-            ? 'Error'
-            : r.state === 'ready'
-              ? 'Sending'
-              : ['Submitted Data', 'Clicked Link', 'Email Opened', 'Email Sent'].find((kind) =>
-                  r.events.some((e) => e.kind === kind),
-                );
         run(
-          'INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,status,ip,latitude,longitude,position,send_date,reported,modified_date) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,position) VALUES(?,?,?,?,?,?,?,?)',
           r.id,
           c.id,
           owner,
@@ -283,14 +275,18 @@ export function seed(db, now = Math.floor(Date.now() / 1000)) {
           r.email,
           r.first_name,
           r.last_name,
-          status,
-          '',
-          0,
-          0,
           r.position,
-          r.send_date,
-          Number(r.events.some((e) => e.kind === 'Email Reported')),
-          r.modified_date,
+        );
+        // Each audience row reaches its events through one participant, as a launch allocates it.
+        const participant = insert(
+          'INSERT INTO ruphish_participants(campaign_id,reference) VALUES(?,?)',
+          c.id,
+          randomBytes(16).toString('hex'),
+        );
+        run(
+          'INSERT INTO ruphish_participant_recipients(participant_id,result_id) VALUES(?,?)',
+          participant,
+          r.id,
         );
         run(
           'INSERT INTO ruphish_delivery(result_id,campaign_id,state,due,generation,code,smtp_code,stage) VALUES(?,?,?,?,?,?,?,?)',
@@ -325,16 +321,15 @@ export function seed(db, now = Math.floor(Date.now() / 1000)) {
         };
         for (const e of r.events) {
           run(
-            'INSERT INTO events(id,campaign_id,email,time,kind,metadata,recipient_id,source,client) VALUES(?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source,client) VALUES(?,?,?,?,?,?,?,?)',
             e.id,
             c.id,
-            r.email,
+            participant,
             e.time,
             kind[e.kind],
             JSON.stringify(
               e.password_present === null ? {} : { password_present: e.password_present },
             ),
-            r.id,
             e.source,
             e.client === null ? null : JSON.stringify(e.client),
           );

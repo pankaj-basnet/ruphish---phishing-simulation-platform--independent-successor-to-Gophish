@@ -33,16 +33,22 @@ fn dashboard_supports_authenticated_browser_and_api_reads_restart_and_revocation
     assert_eq!(response.headers()["cache-control"], "no-store");
     let empty: Snapshot = response.json().unwrap();
     assert!(empty.recent.is_empty());
-    database(
+    seed(
         dir.path(),
         r#"INSERT INTO campaigns(id,user_id,name,status,launch_date) VALUES(1,1,'Dashboard campaign','Completed',datetime('now','-1 day'));
-        INSERT INTO results(id,campaign_id,user_id,r_id,email,status) VALUES(1,1,1,'dashboard-rid','private@example.test','Email Sent');
-        INSERT INTO events(campaign_id,email,kind,time,metadata) VALUES(1,'private@example.test','email_sent',datetime('now','-1 day'),''),(1,'private@example.test','email_opened',datetime('now'),''),(1,'private@example.test','email_opened',datetime('now'),''),(1,'private@example.test','form_submitted',datetime('now'),'{"password_present":true,"password":"DASHBOARD-SECRET-CANARY"}'); UPDATE events SET recipient_id=(SELECT min(r.id) FROM results r WHERE r.campaign_id=events.campaign_id AND r.email=events.email HAVING count(*)=1) WHERE recipient_id IS NULL;"#,
+        INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(1,1,1,'dashboard-rid','private@example.test');"#,
     );
-    database(
+    observe(
         dir.path(),
-        r#"INSERT INTO results(id,campaign_id,user_id,r_id,email,status) VALUES(2,1,1,'previous-rid','previous@example.test','Email Sent');
-        INSERT INTO events(campaign_id,email,kind,time,metadata) VALUES(1,'previous@example.test','email_sent',datetime('now','-10 days'),''),(1,'previous@example.test','email_opened',datetime('now','-9 days'),''),(1,'previous@example.test','email_reported',datetime('now'),''); UPDATE events SET recipient_id=(SELECT min(r.id) FROM results r WHERE r.campaign_id=events.campaign_id AND r.email=events.email HAVING count(*)=1) WHERE recipient_id IS NULL;"#,
+        r#"VALUES(1,'private@example.test',datetime('now','-1 day'),'email_sent',''),(1,'private@example.test',datetime('now'),'email_opened',''),(1,'private@example.test',datetime('now'),'email_opened',''),(1,'private@example.test',datetime('now'),'form_submitted','{"password_present":true,"password":"DASHBOARD-SECRET-CANARY"}')"#,
+    );
+    seed(
+        dir.path(),
+        "INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(2,1,1,'previous-rid','previous@example.test')",
+    );
+    observe(
+        dir.path(),
+        "VALUES(1,'previous@example.test',datetime('now','-10 days'),'email_sent',''),(1,'previous@example.test',datetime('now','-9 days'),'email_opened',''),(1,'previous@example.test',datetime('now'),'email_reported','')",
     );
     let snapshot: Snapshot = read(&base, "/api/overview", key).json().unwrap();
     assert_eq!(snapshot.recent[0].outcomes.opened, 2);
@@ -229,46 +235,56 @@ fn progression_is_shared_across_summaries_without_inventing_recorded_events() {
     );
     // Repeated observations precede the later acceptance. Neither insertion
     // order nor duplicates may change unique progression or create timestamps.
-    database(
+    seed(
         dir.path(),
         r#"
-        INSERT INTO results(id,campaign_id,user_id,r_id,email,status) VALUES
-        (1,1,1,'rid-1','sent@test','Email Sent'),
-        (2,1,1,'rid-2','open@test','Email Sent'),
-        (3,1,1,'rid-3','click@test','Email Sent'),
-        (4,1,1,'rid-4','submit@test','Email Sent'),
-        (5,1,1,'rid-5','presence@test','Email Sent'),
-        (6,1,1,'rid-6','report@test','Email Sent');
-        WITH fixture(email,kind,details) AS (VALUES
+        INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES
+        (1,1,1,'rid-1','sent@test'),
+        (2,1,1,'rid-2','open@test'),
+        (3,1,1,'rid-3','click@test'),
+        (4,1,1,'rid-4','submit@test'),
+        (5,1,1,'rid-5','presence@test'),
+        (6,1,1,'rid-6','report@test');"#,
+    );
+    observe(
+        dir.path(),
+        r#"SELECT 1,column1,datetime('now','-2 hours'),column2,column3 FROM (VALUES
             ('open@test','email_opened',''),
             ('click@test','link_clicked',''),
             ('submit@test','form_submitted','{"password_present":false}'),
             ('presence@test','form_submitted','{"password_present":true}'),
             ('report@test','email_reported','')
-        ) INSERT INTO events(campaign_id,email,kind,time,metadata)
-          SELECT 1,email,kind,datetime('now','-2 hours'),details FROM fixture CROSS JOIN (SELECT 1 UNION ALL SELECT 2);
-        INSERT INTO events(campaign_id,email,kind,time,metadata)
-          SELECT 1,email,'email_sent',datetime('now','-1 hour'),'' FROM results CROSS JOIN (SELECT 1 UNION ALL SELECT 2);
-     UPDATE events SET recipient_id=(SELECT min(r.id) FROM results r WHERE r.campaign_id=events.campaign_id AND r.email=events.email HAVING count(*)=1) WHERE recipient_id IS NULL;"#,
+        ) CROSS JOIN (SELECT 1 UNION ALL SELECT 2)"#,
     );
-    database(
+    observe(
+        dir.path(),
+        "SELECT 1,email,datetime('now','-1 hour'),'email_sent','' FROM results CROSS JOIN (SELECT 1 UNION ALL SELECT 2)",
+    );
+    seed(
         dir.path(),
         r#"
-        INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES
-        (7,1,1,'ambiguous-a','ambiguous@test','Submitted Data',1),
-        (8,1,1,'ambiguous-b','ambiguous@test','Submitted Data',1),
-        (9,1,1,'state-only','state@test','Submitted Data',1),
-        (10,2,1,'unsent','presence@test','Submitted Data',0),
-        (11,3,2,'other','presence@test','Submitted Data',0);
-        INSERT INTO events(campaign_id,email,kind,time,metadata) VALUES
-        (1,'ambiguous@test','email_sent',datetime('now','-1 hour'),''),
-        (1,'ambiguous@test','form_submitted',datetime('now','-1 hour'),'{"password_present":true}'),
-        (1,'orphan@test','email_sent',datetime('now','-1 hour'),''),
-        (1,'orphan@test','link_clicked',datetime('now','-1 hour'),''),
-        (2,'presence@test','form_submitted',datetime('now','-1 hour'),'{"password_present":true}'),
-        (3,'presence@test','email_sent',datetime('now','-1 hour'),''),
-        (3,'presence@test','form_submitted',datetime('now','-1 hour'),'{"password_present":true}');
-     UPDATE events SET recipient_id=(SELECT min(r.id) FROM results r WHERE r.campaign_id=events.campaign_id AND r.email=events.email HAVING count(*)=1) WHERE recipient_id IS NULL;"#,
+        INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES
+        (7,1,1,'ambiguous-a','ambiguous@test'),
+        (8,1,1,'ambiguous-b','ambiguous@test'),
+        (9,1,1,'state-only','state@test'),
+        (10,2,1,'unsent','presence@test'),
+        (11,3,2,'other','presence@test');"#,
+    );
+    // A failed delivery stays an error when an operator records engagement for the recipient.
+    database(
+        dir.path(),
+        "UPDATE ruphish_delivery SET state='failed' WHERE result_id=10",
+    );
+    observe(
+        dir.path(),
+        r#"VALUES
+        (1,'ambiguous@test',datetime('now','-1 hour'),'email_sent',''),
+        (1,'ambiguous@test',datetime('now','-1 hour'),'form_submitted','{"password_present":true}'),
+        (1,'orphan@test',datetime('now','-1 hour'),'email_sent',''),
+        (1,'orphan@test',datetime('now','-1 hour'),'link_clicked',''),
+        (2,'presence@test',datetime('now','-1 hour'),'form_submitted','{"password_present":true}'),
+        (3,'presence@test',datetime('now','-1 hour'),'email_sent',''),
+        (3,'presence@test',datetime('now','-1 hour'),'form_submitted','{"password_present":true}')"#,
     );
     for pass in 0..2 {
         let base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
@@ -364,6 +380,7 @@ fn progression_is_shared_across_summaries_without_inventing_recorded_events() {
         assert_eq!(unsent["stats"]["sent"], 0);
         assert_eq!(unsent["stats"]["opened"], 1);
         assert_eq!(unsent["stats"]["clicked"], 1);
+        assert_eq!(unsent["stats"]["error"], 1);
         let before = ruphish_application::datetime::now().as_second();
         let other = read(&base, "/api/campaigns/1/results", Some("other-key"));
         assert_eq!(other.status(), 200);

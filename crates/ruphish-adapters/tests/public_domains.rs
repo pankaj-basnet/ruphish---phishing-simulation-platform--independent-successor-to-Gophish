@@ -119,9 +119,9 @@ async fn gophish_conversion_preserves_history_and_new_retry_receipts_survive_res
     enable_verification(&db, true).await;
     assert!(db.backup_path().is_some());
     let pool = db.inspection_pool();
-    sqlx::raw_sql("INSERT INTO ruphish_event_receipts(result_id,request_id) VALUES(1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'); UPDATE ruphish_domains SET checked_at=1900000000,verified_until=1900086400;").execute(&pool).await.unwrap();
+    sqlx::raw_sql("INSERT INTO ruphish_participant_receipts(participant_id,request_id) SELECT participant_id,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' FROM ruphish_participant_recipients WHERE result_id=1; UPDATE ruphish_domains SET checked_at=1900000000,verified_until=1900086400;").execute(&pool).await.unwrap();
     let historical: (String, String, Option<i64>, String) =
-        sqlx::query_as("SELECT kind,metadata,recipient_id,source FROM events WHERE id=40")
+        sqlx::query_as("SELECT e.kind,e.metadata,h.recipient_id,e.source FROM events e JOIN event_history h ON h.id=e.id WHERE e.id=40")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -130,14 +130,14 @@ async fn gophish_conversion_preserves_history_and_new_retry_receipts_survive_res
         ("form_submitted".into(), "".into(), Some(1), "legacy".into())
     );
     assert_eq!(
-        sqlx::query_scalar::<_, Option<i64>>("SELECT recipient_id FROM events WHERE id=42")
+        sqlx::query_scalar::<_, Option<i64>>("SELECT recipient_id FROM event_history WHERE id=42")
             .fetch_one(&pool)
             .await
             .unwrap(),
         None
     );
     assert_eq!(
-        sqlx::query_scalar::<_, Option<i64>>("SELECT event_id FROM ruphish_event_receipts")
+        sqlx::query_scalar::<_, Option<i64>>("SELECT event_id FROM ruphish_participant_receipts")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -211,7 +211,7 @@ async fn gophish_conversion_preserves_history_and_new_retry_receipts_survive_res
     assert_eq!(analysis.totals, [0, 4, 2, 3, 0]);
     assert_eq!(analysis.unique, [0, 1, 1, 1, 0]);
     assert_eq!(analysis.progression[3], 1);
-    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM ruphish_event_receipts r JOIN events e ON e.id=r.event_id AND e.recipient_id=r.result_id WHERE e.kind='form_submitted'").fetch_one(&pool).await.unwrap();
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM ruphish_participant_receipts r JOIN events e ON e.id=r.event_id AND e.participant_id=r.participant_id WHERE e.kind='form_submitted'").fetch_one(&pool).await.unwrap();
     assert_eq!(links, 2);
     let jobs: i64 =
         sqlx::query_scalar("SELECT count(*) FROM ruphish_webhook_jobs WHERE webhook_id=7")
@@ -399,6 +399,11 @@ async fn legacy_domains_start_unverified_and_stale_claims_cannot_revalidate_disa
 async fn interaction_workflow_is_host_bound_idempotent_monotonic_and_presence_only() {
     let (_dir, db) = fixture_with_page(Some("<style>.form { color: navy }</style><form id='form'><label for='pw'>Password</label><input id='pw' name='password' type='password' autocomplete='current-password'><button>Continue</button></form><script>fetch('https://outside.invalid')</script>")).await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let audience_row = "SELECT json_array(r_id,email,first_name,last_name,position) FROM results WHERE r_id='zSDu57f'";
+    let launched: String = sqlx::query_scalar(audience_row)
+        .fetch_one(&db.inspection_pool())
+        .await
+        .unwrap();
     let store = db.domains();
     let public = db.interactions();
     assert!(
@@ -491,12 +496,39 @@ async fn interaction_workflow_is_host_bound_idempotent_monotonic_and_presence_on
         )
         .await
         .unwrap();
-    let row: (String, bool) =
-        sqlx::query_as("SELECT status,reported FROM results WHERE r_id='zSDu57f'")
-            .fetch_one(&db.inspection_pool())
-            .await
-            .unwrap();
-    assert_eq!(row, ("Submitted Data".into(), true));
+    // Observations are stored for the participant; the audience row is never touched.
+    let stored: Vec<String> = sqlx::query_scalar("SELECT e.kind FROM events e JOIN ruphish_participant_recipients l ON l.participant_id=e.participant_id JOIN results r ON r.id=l.result_id WHERE r.r_id='zSDu57f' ORDER BY e.id")
+        .fetch_all(&db.inspection_pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        [
+            "link_clicked",
+            "form_submitted",
+            "email_opened",
+            "email_reported"
+        ]
+    );
+    let unchanged: String = sqlx::query_scalar(audience_row)
+        .fetch_one(&db.inspection_pool())
+        .await
+        .unwrap();
+    assert_eq!(unchanged, launched);
+    let observed: Vec<String> = sqlx::query_scalar("SELECT e.message FROM event_history e JOIN results r ON r.id=e.recipient_id AND r.email=e.email WHERE r.r_id='zSDu57f' ORDER BY e.id")
+        .fetch_all(&db.inspection_pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        observed,
+        [
+            "Clicked Link",
+            "Submitted Data",
+            "Email Opened",
+            "Email Reported"
+        ],
+        "readers resolve the recipient through the participant"
+    );
     let values: Vec<String> =
         sqlx::query_scalar("SELECT details FROM event_history WHERE message='Submitted Data'")
             .fetch_all(&db.inspection_pool())
@@ -523,7 +555,7 @@ async fn interaction_workflow_is_host_bound_idempotent_monotonic_and_presence_on
     db.close().await;
 }
 #[tokio::test]
-async fn failed_event_write_rolls_back_submission_deduplication_and_result_state() {
+async fn failed_event_write_rolls_back_submission_deduplication() {
     let (_dir, db) = fixture().await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let store = db.domains();
@@ -546,7 +578,7 @@ async fn failed_event_write_rolls_back_submission_deduplication_and_result_state
         .err()
         .unwrap();
     assert!(!error.to_string().contains("canary"));
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ruphish_event_receipts")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ruphish_participant_receipts")
         .fetch_one(&db.inspection_pool())
         .await
         .unwrap();
@@ -735,7 +767,7 @@ async fn event_limits_preserve_retry_idempotency_and_roll_back_unrecorded_submis
         serde_json::from_str::<serde_json::Value>(&details).unwrap(),
         serde_json::json!({"password_present":true})
     );
-    sqlx::query("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) SELECT r.campaign_id,r.email,'2030-01-01T00:00:00Z','email_opened','',r.id FROM n JOIN results r ON r.r_id='zSDu57f' WHERE n.x <= 10000-(SELECT count(*) FROM events WHERE recipient_id=r.id)").execute(&db.inspection_pool()).await.unwrap();
+    sqlx::query("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO events(campaign_id,time,kind,metadata,participant_id) SELECT r.campaign_id,'2030-01-01T00:00:00Z','email_opened','',l.participant_id FROM n JOIN results r ON r.r_id='zSDu57f' JOIN ruphish_participant_recipients l ON l.result_id=r.id WHERE n.x <= 10000-(SELECT count(*) FROM events WHERE participant_id=l.participant_id)").execute(&db.inspection_pool()).await.unwrap();
     public
         .interact(
             "https://training.example.test",

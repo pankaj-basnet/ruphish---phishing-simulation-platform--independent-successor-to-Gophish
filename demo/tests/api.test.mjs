@@ -66,7 +66,6 @@ test('campaigns retain weekday schedules, distinct sending and tracking windows,
       assert.ok(c.created < launch && c.created < anchor);
       for (const r of c.results) {
         assert.ok(r.due >= launch && r.due < sendBy);
-        assert.ok(Date.parse(r.modified_date) / 1000 < anchor);
         assert.equal(
           r.events.filter((e) => e.kind === 'Email Sent').length,
           r.state === 'accepted' ? 1 : 0,
@@ -102,7 +101,6 @@ test('campaigns retain weekday schedules, distinct sending and tracking windows,
           previous = at;
         }
         if (r.events.length) {
-          assert.equal(r.modified_date, r.events.at(-1).time);
           assert.equal(Date.parse(first('Email Sent').time) / 1000, r.attempts[0].finished);
         }
       }
@@ -333,6 +331,89 @@ test('source filters separate participant observations from delivery in the shar
       assert.equal(result.status, 200);
       assert.ok(result.value.event_total > 0, `campaign ${id}, source ${source}`);
     }
+  }
+});
+
+test('a deleted latest event no longer dates its recipient in exports', async () => {
+  const data = dataset(now);
+  const f = setup(new Map(), data);
+  await f.login();
+  const r = data.campaigns[2].results.find((r) => r.id === 30001);
+  const [previous, latest] = r.events.slice(-2);
+  const modified = async () => {
+    const response = await f.api.execute(
+      new Request(
+        'https://demo.example.test/api/campaigns/3/export?format=csv&scope=recipients&recipients=30001',
+      ),
+    );
+    const review = await f.request('/api/import/group/review', 'POST', {
+      content: await response.text(),
+      columns: ['Email', 'Modified Date (UTC)', 'Send Date (UTC)', 'Open events'],
+    });
+    return review.value.targets[0].first_name;
+  };
+  assert.equal(await modified(), latest.time.replace('.000Z', 'Z'));
+  const deleted = await f.request('/api/campaigns/3/recipients/30001/events', 'POST', {
+    request_id: 'demo-latest-delete-key',
+    event_id: latest.id,
+    revision: 0,
+    action: 'delete',
+    value: null,
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(await modified(), previous.time.replace('.000Z', 'Z'));
+});
+
+test('event corrections derive the same dates as the real repositories', async () => {
+  const cases = JSON.parse(
+    readFileSync(new URL('../derived-date-cases.json', import.meta.url), 'utf8'),
+  );
+  const data = dataset(now);
+  const c = data.campaigns.find((c) => c.header.status === 'Completed');
+  const r = c.results.find((r) => r.state === 'accepted');
+  // The shared cases start from a recipient without events, as in the real repositories.
+  r.events = [];
+  const f = setup(new Map(), data);
+  await f.login();
+  const launch = Date.parse(c.header.launch_date);
+  const dates = async () => {
+    const results = (await f.request(`/api/campaigns/${c.header.id}/results?recipients=${r.id}`))
+      .value;
+    const row = results.recipients.find((row) => row.id === r.id);
+    return [row.send_date, row.modified_date];
+  };
+  const [due] = await dates();
+  const events = new Map();
+  for (const [n, step] of cases.steps.entries()) {
+    if (step.action) {
+      const known = events.get(step.event);
+      const response = await f.request(
+        `/api/campaigns/${c.header.id}/recipients/${r.id}/events`,
+        'POST',
+        {
+          request_id: `derived-date-step-${n}`,
+          event_id: known?.id ?? null,
+          revision: known?.revision ?? 0,
+          action: step.action,
+          value:
+            step.at_ms === undefined
+              ? null
+              : {
+                  time: new Date(launch + step.at_ms).toISOString(),
+                  kind: step.kind,
+                  presence: {},
+                },
+        },
+      );
+      assert.equal(response.status, 200, step.name);
+      if (response.value.event) {
+        events.set(step.event, { id: response.value.id, revision: response.value.event.revision });
+      } else {
+        events.delete(step.event);
+      }
+    }
+    const expected = step.expect === 'created' ? c.created : launch / 1000 + step.expect;
+    assert.deepEqual(await dates(), [due, expected], step.name);
   }
 });
 
@@ -663,21 +744,28 @@ test('recipient CSV downloads retain fields, stored dates and all selected pages
     throw new Error('No network');
   });
   const data = dataset(now);
-  Object.assign(data.campaigns[2].results[0], {
+  const seconds = (time) => Date.parse(time) / 1000;
+  const [first, second] = data.campaigns[2].results;
+  // Dates come from the delivery and events: the latest event, or the campaign's creation.
+  data.campaigns[2].created = seconds('2026-09-30T08:00:00Z');
+  Object.assign(first, {
     first_name: 'Élise, "E"',
     last_name: 'Müller',
     position: ' =1+1',
-    send_date: '2026-10-01T14:00:00.123456789+02:00',
-    modified_date: '2026-10-02T01:00:00-03:00',
+    due: seconds('2026-10-01T12:00:00Z'),
+    events: [
+      { ...first.events[0], time: '2026-10-02T04:00:00.000Z' },
+      { ...first.events[0], id: first.events[0].id + 1, time: '2026-10-01T13:00:00.000Z' },
+    ],
     password: 'never-export-this',
     ip: 'never-export-this',
   });
-  Object.assign(data.campaigns[2].results[1], {
+  Object.assign(second, {
     first_name: '',
     last_name: '@command',
     position: '\ttext',
-    send_date: '0001-01-01T00:00:00Z',
-    modified_date: 'invalid date',
+    due: -62135596800,
+    events: [],
   });
   const f = setup(new Map(), data);
   const path = `/api/campaigns/3/export?format=csv&scope=recipients&recipients=30002,30001&limit=1&offset=1&from=${now}`;
@@ -705,7 +793,6 @@ test('recipient CSV downloads retain fields, stored dates and all selected pages
     'Click events',
     'Submission events',
     'Report events',
-    'Historical reported',
     'First Name',
     'Last Name',
     'Position',
@@ -734,8 +821,8 @@ test('recipient CSV downloads retain fields, stored dates and all selected pages
   assert.deepEqual(
     dates.value.targets.map((r) => [r.first_name, r.last_name, r.position]),
     [
-      ['2026-10-01T12:00:00.123456789Z', '2026-10-02T04:00:00Z', '0'],
-      ['', '', '0'],
+      ['2026-10-01T12:00:00Z', '2026-10-02T04:00:00Z', '0'],
+      ['', '2026-09-30T08:00:00Z', '0'],
     ],
   );
   const empty = await (
@@ -823,19 +910,21 @@ test('XLSX exports preserve typed recipient cells, scope and empty schemas witho
   const data = dataset(now);
   const first = data.campaigns[2].results[0];
   const second = data.campaigns[2].results[1];
+  const seconds = (time) => Date.parse(time) / 1000;
+  data.campaigns[2].created = seconds('2026-09-30T08:00:00Z');
   Object.assign(first, {
     first_name: 'Élise <E>',
     last_name: 'Müller',
     position: '=1+1',
-    send_date: '2026-10-01T14:00:00.123456789+02:00',
-    modified_date: '2026-10-02T01:00:00-03:00',
+    due: seconds('2026-10-01T12:00:00Z'),
+    events: [{ ...first.events[0], time: '2026-10-02T04:00:00.000Z' }],
   });
   Object.assign(second, {
     first_name: '',
     last_name: '',
     position: '',
-    send_date: null,
-    modified_date: '2026-02-30T01:00:00Z',
+    due: -62135596800,
+    events: [],
   });
   const f = setup(new Map(), data);
   await f.login();
@@ -870,14 +959,17 @@ test('XLSX exports preserve typed recipient cells, scope and empty schemas witho
     'Élise &lt;E&gt;',
     'Müller',
     '=1+1',
-    '2026-10-01T12:00:00.123456789Z',
+    '2026-10-01T12:00:00Z',
     '2026-10-02T04:00:00Z',
   ]) {
     assert.ok(
       rows[1].includes(`<c t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`),
     );
   }
-  assert.match(rows[2], /(?:<c t="inlineStr"><is><t xml:space="preserve"><\/t><\/is><\/c>){5}$/);
+  assert.match(
+    rows[2],
+    /(?:<c t="inlineStr"><is><t xml:space="preserve"><\/t><\/is><\/c>){4}<c t="inlineStr"><is><t xml:space="preserve">2026-09-30T08:00:00Z<\/t><\/is><\/c>$/,
+  );
   assert.ok([...entries.values()].every((xml) => !xml.includes('<f>')));
   const empty = await workbookEntries(await read('scope=events&search=does-not-exist'));
   assert.doesNotMatch(empty.get('xl/workbook.xml'), /name="Recipients"/);

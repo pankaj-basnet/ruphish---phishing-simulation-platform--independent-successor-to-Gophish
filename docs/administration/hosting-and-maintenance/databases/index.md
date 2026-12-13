@@ -21,4 +21,4 @@ Changing `db_name`, a database name, or a SQLite file path selects different sto
 
 If you need to move a database between hosts, use a backup and restore for the same provider, then update its connection settings. See [Back up and restore](../back-up-and-restore.md).
 
-Fresh setup, a Ruphish release upgrade, and a Gophish conversion are different tasks. Use [Upgrade Ruphish](../upgrade-ruphish.md) for an existing Ruphish installation and [Migration from Gophish](../../../migration/migrate-the-database.md) for a Gophish database. Ruphish rejects unrecognized or inconsistent database histories instead of treating them as empty installations.
+Fresh setup, a Ruphish release upgrade, and a Gophish conversion are different tasks. Use [Upgrade Ruphish](../upgrade-ruphish.md) for an existing Ruphish installation and [Migration from Gophish](../../../migration/from-gophish/migrate-the-database.md) for a Gophish database. Ruphish rejects unrecognized or inconsistent database histories instead of treating them as empty installations.

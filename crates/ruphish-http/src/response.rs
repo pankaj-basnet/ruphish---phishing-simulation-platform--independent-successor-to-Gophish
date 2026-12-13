@@ -93,3 +93,11 @@ pub(crate) fn stored_date(value: &str) -> Option<String> {
         .filter(|value| *value != datetime::ZERO_TIMESTAMP)
         .map(datetime::utc)
 }
+/// Format UTC seconds; Go zero time and unrepresentable values remain unknown.
+pub(crate) fn seconds_date(seconds: i64) -> Option<String> {
+    use ruphish_application::datetime;
+    datetime::from_seconds(seconds)
+        .ok()
+        .filter(|value| *value != datetime::ZERO_TIMESTAMP)
+        .map(datetime::utc)
+}

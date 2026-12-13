@@ -6,9 +6,11 @@ use crate::database::{Error, MySqlConfig, migrations::MySqlSchema};
 use sha2::{Digest, Sha256};
 use sqlx::{
     Connection, MySqlConnection, Row, SqlSafeStr,
-    migrate::{Migration, MigrationType, Migrator},
+    migrate::{Migrate, Migration, MigrationType, Migrator},
 };
 use std::{borrow::Cow, collections::BTreeSet};
+
+use super::forward::{Effect, FORWARD, Forward, Object};
 
 pub(in crate::database::mysql) const BASELINE: &str =
     include_str!("../../../../migrations/mysql/1_baseline.sql");
@@ -26,12 +28,235 @@ fn baseline() -> Migration {
     )
 }
 
+fn migration(forward: &Forward) -> Migration {
+    Migration::new(
+        forward.version,
+        Cow::Borrowed(forward.description),
+        MigrationType::Simple,
+        sqlx::AssertSqlSafe(forward.text()).into_sql_str(),
+        false,
+    )
+}
+
 fn migrator() -> Migrator {
     Migrator {
-        migrations: Cow::Owned(vec![baseline()]),
+        migrations: Cow::Owned(
+            std::iter::once(baseline())
+                .chain(FORWARD.iter().map(migration))
+                .collect(),
+        ),
         locking: false,
         ..Migrator::DEFAULT
     }
+}
+
+/// Bring a recognized schema to the current version.
+///
+/// SQLx applies only the baseline and rejects dirty and unknown versions; it compares
+/// checksums only up to that target, so every recorded checksum is verified before any
+/// forward step runs. MySQL commits DDL implicitly, so SQLx would record an interrupted
+/// forward migration as dirty and permanently unopenable. Forward migrations instead run
+/// their explicit steps under a durable progress marker (see `forward`).
+async fn apply(c: &mut MySqlConnection) -> Result<(), Error> {
+    let migrator = migrator();
+    migrator
+        .run_direct(Some(1), &mut *c, false)
+        .await
+        .map_err(|_| Error::UnsupportedSchema)?;
+    let applied = c
+        .list_applied_migrations(&migrator.table_name)
+        .await
+        .map_err(|_| Error::UnsupportedSchema)?;
+    if !applied.iter().all(|applied| {
+        migrator
+            .iter()
+            .any(|known| known.version == applied.version && known.checksum == applied.checksum)
+    }) {
+        return Err(Error::UnsupportedSchema);
+    }
+    let marker = progress(c).await?;
+    for step in &FORWARD {
+        let recorded = applied
+            .iter()
+            .any(|applied| applied.version == step.version);
+        let phase = marker
+            .as_ref()
+            .filter(|(version, _)| *version == step.version)
+            .map(|(_, phase)| phase.as_str());
+        forward(c, step, recorded, phase).await?;
+    }
+    migrator
+        .run_direct(None, &mut *c, false)
+        .await
+        .map_err(|_| Error::UnsupportedSchema)
+}
+
+/// The durable progress of the one forward migration in flight. It is created before the
+/// migration's first DDL step and dropped once its last removal step is done, so a complete
+/// schema has no marker and its objects are never re-evaluated.
+const PROGRESS: &str = "_ruphish_migration_progress";
+
+/// The in-flight forward migration and its phase, `schema` or `removal`; none when every
+/// recorded migration is complete. A marker table without a row was created by a start
+/// stopped before the migration's first step.
+async fn progress(c: &mut MySqlConnection) -> Result<Option<(i64, String)>, Error> {
+    if !names(c).await?.contains(PROGRESS) {
+        return Ok(None);
+    }
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT version,phase FROM _ruphish_migration_progress")
+            .fetch_all(&mut *c)
+            .await
+            .map_err(storage_error)?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [row] => Ok(Some(row.clone())),
+        _ => Err(Error::UnsupportedSchema),
+    }
+}
+
+/// Run one forward migration from its recorded state:
+///
+/// - not recorded and not started: none of the objects it creates may exist yet; the marker
+///   enters the schema phase before the first DDL step;
+/// - schema phase: an interrupted start; steps whose objects exist are skipped;
+/// - the data, the history row and the move to the removal phase commit together;
+/// - removal phase: removal steps whose objects are gone are skipped, then the marker is
+///   dropped, completing the migration;
+/// - recorded without a marker: complete, so nothing is evaluated again. An object it
+///   removed that reappears is schema drift, which validation rejects.
+async fn forward(
+    c: &mut MySqlConnection,
+    step: &Forward,
+    recorded: bool,
+    phase: Option<&str>,
+) -> Result<(), Error> {
+    match (recorded, phase) {
+        (true, None) => return Ok(()),
+        (true, Some("removal")) => {}
+        (false, None) => {
+            for ddl in step.schema {
+                if let Effect::Create(objects) = ddl.effect
+                    && presence(c, objects).await? != Presence::Absent
+                {
+                    return Err(Error::UnsupportedSchema);
+                }
+            }
+            statement(c, format!("CREATE TABLE IF NOT EXISTS {PROGRESS} (version BIGINT NOT NULL PRIMARY KEY, phase VARCHAR(16) NOT NULL) ENGINE=InnoDB")).await?;
+            sqlx::query(
+                "INSERT INTO _ruphish_migration_progress(version,phase) VALUES(?,'schema')",
+            )
+            .bind(step.version)
+            .execute(&mut *c)
+            .await
+            .map_err(storage_error)?;
+            schema(c, step).await?;
+            record(c, step).await?;
+        }
+        (false, Some("schema")) => {
+            schema(c, step).await?;
+            record(c, step).await?;
+        }
+        _ => return Err(Error::UnsupportedSchema),
+    }
+    for ddl in step.removal {
+        let Effect::Remove(objects) = ddl.effect else {
+            return Err(Error::UnsupportedSchema);
+        };
+        if presence(c, objects).await? == Presence::All {
+            statement(c, ddl.sql.to_owned()).await?;
+        }
+    }
+    statement(c, format!("DROP TABLE {PROGRESS}")).await
+}
+
+/// Apply each schema step whose objects do not exist yet.
+async fn schema(c: &mut MySqlConnection, step: &Forward) -> Result<(), Error> {
+    for ddl in step.schema {
+        let pending = match ddl.effect {
+            Effect::Create(objects) => presence(c, objects).await? == Presence::Absent,
+            Effect::Replace => true,
+            Effect::Remove(_) => return Err(Error::UnsupportedSchema),
+        };
+        if pending {
+            statement(c, ddl.sql.to_owned()).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Commit a forward migration's data together with its history row and the move to its
+/// removal phase.
+async fn record(c: &mut MySqlConnection, step: &Forward) -> Result<(), Error> {
+    let migration = migration(step);
+    let mut tx = c.begin().await.map_err(storage_error)?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(step.data))
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(?,?,true,?,0)")
+        .bind(migration.version)
+        .bind(migration.description.as_ref())
+        .bind(migration.checksum.as_ref())
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+    let moved = sqlx::query(
+        "UPDATE _ruphish_migration_progress SET phase='removal' WHERE version=? AND phase='schema'",
+    )
+    .bind(step.version)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_error)?;
+    if moved.rows_affected() != 1 {
+        return Err(Error::UnsupportedSchema);
+    }
+    tx.commit().await.map_err(|_| Error::UncertainCommit)
+}
+
+/// How many of one step's objects exist.
+#[derive(PartialEq, Eq)]
+enum Presence {
+    All,
+    Absent,
+}
+
+/// Whether all or none of one step's objects exist. MySQL applies a statement as a whole,
+/// so finding only some of them is rejected.
+async fn presence(c: &mut MySqlConnection, objects: &[Object]) -> Result<Presence, Error> {
+    let mut found = 0;
+    for object in objects {
+        let (query, binds): (&str, &[&str]) = match object {
+            Object::Table(table) => (TABLE, &[table]),
+            Object::Column(table, column) => (COLUMN, &[table, column]),
+            Object::Index(table, index) => (INDEX, &[table, index]),
+        };
+        let mut query = sqlx::query_scalar::<_, bool>(query);
+        for bind in binds {
+            query = query.bind(*bind);
+        }
+        if query.fetch_one(&mut *c).await.map_err(storage_error)? {
+            found += 1;
+        }
+    }
+    match found {
+        0 => Ok(Presence::Absent),
+        n if n == objects.len() => Ok(Presence::All),
+        _ => Err(Error::UnsupportedSchema),
+    }
+}
+
+const TABLE: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?)";
+const COLUMN: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?)";
+const INDEX: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?)";
+
+/// Tables forward migrations remove once their data has moved.
+fn removed_tables() -> BTreeSet<String> {
+    FORWARD
+        .iter()
+        .flat_map(Forward::removed_tables)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(in crate::database::mysql) fn tables() -> BTreeSet<String> {
@@ -60,18 +285,10 @@ pub(in crate::database::mysql) async fn prepare(
         resume(c, config).await?;
     } else if existing.contains("_sqlx_migrations") {
         // SQLx checks unknown, dirty and modified versions. It never blesses them.
-        migrator()
-            .run_direct(None, &mut *c, false)
-            .await
-            .map_err(|_| Error::UnsupportedSchema)?;
+        apply(c).await?;
     } else {
         match preflight::assess(c).await? {
-            MySqlSchema::Empty => {
-                migrator()
-                    .run_direct(None, &mut *c, false)
-                    .await
-                    .map_err(|_| Error::UnsupportedSchema)?;
-            }
+            MySqlSchema::Empty => apply(c).await?,
             MySqlSchema::Gophish {
                 version,
                 requires_legacy_timezone,
@@ -131,10 +348,14 @@ async fn resume(c: &mut MySqlConnection, _config: &MySqlConfig) -> Result<(), Er
     let zone: String = row.try_get("timezone").map_err(storage_error)?;
     let expected = tables();
     let actual = names(c).await?;
+    // Forward migrations may already have removed baseline tables of a published conversion.
+    let removed = removed_tables();
     let published = source
         .iter()
         .all(|name| actual.contains(&format!("{ORIGINAL}{name}")))
-        && expected.is_subset(&actual)
+        && expected
+            .iter()
+            .all(|name| removed.contains(name) || actual.contains(name))
         && !actual.iter().any(|name| name.starts_with(STAGE));
     if !published {
         if !matches!(phase.as_str(), "preparing" | "copied")
@@ -183,12 +404,11 @@ async fn resume(c: &mut MySqlConnection, _config: &MySqlConfig) -> Result<(), Er
     // rename and history publication is reconciled from complete table-name sets.
     if phase != "published" {
         // Views are published after the table rename. Retrying an interrupted
-        // publication is safe; a completed installation is only validated.
+        // publication is safe. The complete schema is validated after forward migrations.
         let (_, views) = BASELINE
             .split_once("-- Views")
             .ok_or(Error::UnsupportedSchema)?;
         statement(c, views.replace("CREATE VIEW ", "CREATE OR REPLACE VIEW ")).await?;
-        validate_columns(c).await?;
     }
     let migration = baseline();
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS _sqlx_migrations (version BIGINT PRIMARY KEY, description TEXT NOT NULL, installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, success BOOLEAN NOT NULL, checksum BLOB NOT NULL, execution_time BIGINT NOT NULL)").execute(&mut *c).await.map_err(storage_error)?;
@@ -213,11 +433,8 @@ async fn resume(c: &mut MySqlConnection, _config: &MySqlConfig) -> Result<(), Er
         .await
         .map_err(storage_error)?;
     tx.commit().await.map_err(|_| Error::UncertainCommit)?;
-    migrator()
-        .run_direct(None, &mut *c, false)
-        .await
-        .map_err(|_| Error::UnsupportedSchema)?;
-    Ok(())
+    // Converted data then moves through forward migrations like any release database.
+    apply(c).await
 }
 
 async fn preserve_sequences(
@@ -293,8 +510,16 @@ pub(in crate::database::mysql) async fn statement(
 }
 
 fn current_tables() -> BTreeSet<String> {
+    let removed = removed_tables();
     tables()
         .into_iter()
+        .chain(
+            FORWARD
+                .iter()
+                .flat_map(Forward::created_tables)
+                .map(str::to_owned),
+        )
+        .filter(|name| !removed.contains(name))
         .chain(["event_history".into(), "ruphish_domain_policy".into()])
         .collect()
 }
@@ -343,15 +568,13 @@ async fn validate_current(c: &mut MySqlConnection) -> Result<(), Error> {
     }
 
     let definition: String = sqlx::query_scalar("SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='event_history'").fetch_one(&mut *c).await.map_err(storage_error)?;
-    let schema: String = sqlx::query_scalar("SELECT DATABASE()")
-        .fetch_one(&mut *c)
-        .await
-        .map_err(storage_error)?;
-    if !crate::observation_schema::matches(
-        &definition,
-        include_str!("../../../../migrations/mysql/1_baseline.sql"),
-        &schema,
-    ) {
+    // The session that created the view decides whether literals carry a charset introducer.
+    if definition
+        .replace(&format!("`{policy_schema}`."), "")
+        .replace("_utf8mb4'", "'")
+        .trim()
+        != include_str!("history_view.sql").trim()
+    {
         return Err(Error::UnsupportedSchema);
     }
     Ok(())

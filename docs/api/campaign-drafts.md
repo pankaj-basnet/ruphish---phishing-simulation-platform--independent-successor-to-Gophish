@@ -655,9 +655,6 @@ Example response:
       "last_name": "Lovelace",
       "position": "Engineer",
       "status": "Scheduled",
-      "ip": "",
-      "latitude": 0.0,
-      "longitude": 0.0,
       "reported": false,
       "send_date": "2030-01-01T00:00:00Z",
       "modified_date": "2026-11-03T12:00:00Z"

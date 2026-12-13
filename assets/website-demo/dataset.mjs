@@ -299,8 +299,6 @@ export function dataset(now) {
         rid: `demo-recipient-${resultId}`,
         state,
         due,
-        send_date: iso(due),
-        modified_date: events.at(-1)?.time ?? iso(state === 'ready' ? created : sent),
         attempts,
         events,
       };

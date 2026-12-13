@@ -210,8 +210,6 @@ fn normalize(value: &mut Value) {
                     || (key == "completed_date" && !value.is_null())
                 {
                     *value = json!("<time>");
-                } else if matches!(key.as_str(), "latitude" | "longitude") {
-                    *value = json!(value.as_f64().unwrap());
                 } else if key == "id" && value.is_string() {
                     *value = json!("<rid>");
                 } else {
@@ -1485,7 +1483,7 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
     }
     // Independent persisted history includes more than either page bound and
     // another recipient's newer events, which must not displace Alice's history.
-    sql(
+    seed(
         directory.path(),
         &format!(
             r#"
@@ -1493,12 +1491,11 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
         INSERT INTO ruphish_delivery_attempt(result_id,generation,started,finished,state,message_id)
         SELECT {a},x,1900000000+x,1900000001+x,'accepted','attempt-'||x||'@example.test' FROM n;
         WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<105)
-        INSERT INTO events(campaign_id,email,time,kind,metadata)
-        SELECT {id},'alice@example.test','2030-05-01T09:25:00Z','email_sent','{{"password":"participant-secret-canary","password_present":true}}' FROM n;
+        INSERT INTO events(campaign_id,participant_id,time,kind,metadata)
+        SELECT {id},l.participant_id,'2030-05-01T09:25:00Z','email_sent','{{"password":"participant-secret-canary","password_present":true}}' FROM n JOIN ruphish_participant_recipients l ON l.result_id={a};
         WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<150)
-        INSERT INTO events(campaign_id,email,time,kind,metadata)
-        SELECT {id},'bob@example.test','2030-05-01T10:25:00Z','email_opened','' FROM n;
-     UPDATE events SET recipient_id=(SELECT min(r.id) FROM results r WHERE r.campaign_id=events.campaign_id AND r.email=events.email HAVING count(*)=1) WHERE recipient_id IS NULL;"#
+        INSERT INTO events(campaign_id,participant_id,time,kind,metadata)
+        SELECT {id},l.participant_id,'2030-05-01T10:25:00Z','email_opened','' FROM n JOIN results r ON r.campaign_id={id} AND r.email='bob@example.test' JOIN ruphish_participant_recipients l ON l.result_id=r.id;"#
         ),
     );
     let first = read(&base, &history_path);

@@ -19,7 +19,12 @@ fn request(
 }
 fn get(client: &reqwest::blocking::Client, base: &str, path: &str) -> Value {
     let response = request(client, base, reqwest::Method::GET, path, None);
-    assert_eq!(response.status(), 200, "{}", response.text().unwrap());
+    assert_eq!(
+        response.status(),
+        200,
+        "{path}: {}",
+        response.text().unwrap()
+    );
     let value: Value = response.json().unwrap();
     if path.split('?').next().unwrap_or(path).ends_with("/results") {
         let snapshot: ruphish_contracts::campaign::reads::Results =
@@ -30,6 +35,90 @@ fn get(client: &reqwest::blocking::Client, base: &str, path: &str) -> Value {
 }
 
 #[test]
+fn engagement_corrections_never_change_delivery_failure_counts() {
+    let directory = workspace();
+    write_config(directory.path(), &configuration());
+    let mut process = Process::start(directory.path(), "admin");
+    let base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
+    super::auth_process::setup(&super::auth_process::browser(), &base);
+    seed(
+        directory.path(),
+        "INSERT INTO campaigns(id,user_id,name,status,launch_date) VALUES(93,1,'Failed delivery','In progress','2026-01-01T00:00:00Z'); INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(93,93,1,'failed-delivery','failed@example.test'),(94,93,1,'accepted-delivery','accepted@example.test');",
+    );
+    database(
+        directory.path(),
+        r#"UPDATE campaigns SET frozen_content='{"template":{"id":1,"name":"Email","revision":1,"modified_date":"","content":{"subject":"","text":"Training","html":"","envelope_sender":"","attachments":[]}},"page":{"id":1,"name":"Page","revision":1,"modified_date":"","content":{"html":"<p>Training</p>","redirect_url":""}},"sender":{"id":1,"name":"Sender","revision":1,"modified_date":"","content":{"from_address":"training@example.test","headers":[]}},"learning_html":null}' WHERE id=93;"#,
+    );
+    database(
+        directory.path(),
+        "UPDATE ruphish_delivery SET state='failed' WHERE result_id=93; UPDATE ruphish_delivery SET state='accepted' WHERE result_id=94; INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) VALUES(931,93,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=93),'2026-06-01T00:00:00Z','email_error','','application'),(932,93,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=93),'2026-06-01T00:00:01Z','link_clicked','{}','public');",
+    );
+    let api = client();
+    let failures = |api: &reqwest::blocking::Client| {
+        let summary = get(api, &base, "/api/campaigns/93/summary");
+        let listed = get(api, &base, "/api/campaigns/summary")["campaigns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == 93)
+            .unwrap()["stats"]["error"]
+            .clone();
+        let overview = get(api, &base, "/api/overview")["attention"]["delivery_problems"].clone();
+        (summary["stats"]["error"].clone(), listed, overview)
+    };
+    assert_eq!(failures(&api), (json!(1), json!(1), json!(1)));
+    let path = "/api/campaigns/93/recipients/93/events";
+    for change in [
+        // Engagement is recorded for the failed recipient and the accepted one alike.
+        json!({"request_id":"failure-add-submission","event_id":null,"revision":0,"action":"add","value":{"kind":"form_submitted","time":"2026-06-02T00:00:00Z","presence":{"password_present":true}}}),
+        json!({"request_id":"failure-edit-engagement","event_id":932,"revision":0,"action":"edit","value":{"kind":"email_reported","time":"2026-06-02T00:00:01Z","presence":{}}}),
+        json!({"request_id":"failure-add-open","event_id":null,"revision":0,"action":"add","value":{"kind":"email_opened","time":"2026-06-02T00:00:02Z","presence":{}}}),
+    ] {
+        let response = request(&api, &base, reqwest::Method::POST, path, Some(&change));
+        assert_eq!(response.status(), 200, "{}", response.text().unwrap());
+    }
+    // The delivery outcome's own event is read-only; corrections cannot remove the failure.
+    let erase = json!({"request_id":"failure-delete-outcome","event_id":931,"revision":0,"action":"delete","value":null});
+    assert_eq!(
+        request(&api, &base, reqwest::Method::POST, path, Some(&erase)).status(),
+        400
+    );
+    let accepted = json!({"request_id":"accepted-add-submission","event_id":null,"revision":0,"action":"add","value":{"kind":"form_submitted","time":"2026-06-02T00:00:00Z","presence":{}}});
+    assert_eq!(
+        request(
+            &api,
+            &base,
+            reqwest::Method::POST,
+            "/api/campaigns/93/recipients/94/events",
+            Some(&accepted)
+        )
+        .status(),
+        200
+    );
+    assert_eq!(
+        failures(&api),
+        (json!(1), json!(1), json!(1)),
+        "engagement corrections never change delivery failure counts"
+    );
+    let results = get(&api, &base, "/api/campaigns/93/results");
+    let delivery: Vec<_> = results["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["id"].clone(), r["delivery"].clone()))
+        .collect();
+    assert!(
+        delivery.contains(&(json!(93), json!("failed"))),
+        "{delivery:?}"
+    );
+    assert!(
+        delivery.contains(&(json!(94), json!("accepted"))),
+        "{delivery:?}"
+    );
+    process.stop();
+}
+
+#[test]
 fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_restart() {
     let directory = workspace();
     write_config(directory.path(), &configuration());
@@ -37,9 +126,13 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
     let mut base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
     let browser = super::auth_process::browser();
     let session = super::auth_process::setup(&browser, &base);
-    database(
+    seed(
         directory.path(),
-        "INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(2,'other-events','other-event-key',2,0,0); INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,status,launch_date,completed_date) VALUES(91,1,'Event edits','Completed','2026-01-01T00:00:00Z','2026-09-01T00:00:00Z'),(92,2,'Other','Completed','2026-01-01T00:00:00Z','2026-09-01T00:00:00Z'); INSERT INTO results(id,campaign_id,user_id,r_id,email,status) VALUES(91,91,1,'event-http','a@example.test','Email Sent'),(92,92,2,'event-other','b@example.test','Email Sent'); INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(901,91,91,'a@example.test','2026-06-01T00:00:00Z','link_clicked','{}','public'),(902,91,91,'a@example.test','2026-06-01T00:00:01Z','email_sent','{}','application');",
+        "INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(2,'other-events','other-event-key',2,0,0); INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,status,launch_date,completed_date) VALUES(91,1,'Event edits','Completed','2026-01-01T00:00:00Z','2026-09-01T00:00:00Z'),(92,2,'Other','Completed','2026-01-01T00:00:00Z','2026-09-01T00:00:00Z'); INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(91,91,1,'event-http','a@example.test'),(92,92,2,'event-other','b@example.test');",
+    );
+    seed(
+        directory.path(),
+        "INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) VALUES(901,91,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=91),'2026-06-01T00:00:00Z','link_clicked','{}','public'),(902,91,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=91),'2026-06-01T00:00:01Z','email_sent','{}','application');",
     );
     let api = client();
     let path = "/api/campaigns/91/recipients/91/events";
@@ -175,9 +268,9 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
         .status(),
         404
     );
-    database(
+    seed(
         directory.path(),
-        "INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(903,92,92,'b@example.test','2026-06-01T00:00:00Z','link_clicked','{}','public');",
+        "INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) VALUES(903,92,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=92),'2026-06-01T00:00:00Z','link_clicked','{}','public');",
     );
     assert_eq!(
         super::auth_process::post(
@@ -242,10 +335,10 @@ fn sorted_analysis_exports_and_delivery_cursors_survive_rejections_deletion_and_
     );
     for index in 0..55 {
         let id = 1000 + index;
-        setup.push_str(&format!("INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,status,reported) VALUES({id},91,1,'sort-{index}','person{index:03}@example.test','Same','','Email Sent',0); INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES({id},91,'accepted',{index});"));
+        setup.push_str(&format!("INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name) VALUES({id},91,1,'sort-{index}','person{index:03}@example.test','Same',''); INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES({id},91,'accepted',{index});"));
     }
-    setup.push_str("INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES(2000,93,2,'other-sort','other@example.test','Email Sent',0);");
-    database(directory.path(), &setup);
+    setup.push_str("INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(2000,93,2,'other-sort','other@example.test');");
+    seed(directory.path(), &setup);
     assert_eq!(
         client
             .get(format!("{base}/api/campaigns/91/results?sort=email"))
@@ -409,9 +502,9 @@ fn verified_imap_reports_survive_ack_failure_restart_and_uid_reset_without_messa
     let mut process = Process::start(directory.path(), "admin");
     let mut base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
     let client = client();
-    database(
+    seed(
         directory.path(),
-        "UPDATE users SET password_change_required=0; UPDATE ruphish_settings SET reporting_mailboxes_enabled=1; INSERT INTO campaigns(id,user_id,name,url,status) VALUES(91,1,'Reporting test','https://training.test/','In progress'); INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES(91,91,1,'abc123','person@example.test','Email Sent',0);",
+        "UPDATE users SET password_change_required=0; UPDATE ruphish_settings SET reporting_mailboxes_enabled=1; INSERT INTO campaigns(id,user_id,name,url,status) VALUES(91,1,'Reporting test','https://training.test/','In progress'); INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(91,91,1,'abc123','person@example.test');",
     );
     let draft = json!({"name":"Reports","enabled":true,"host":"127.0.0.1","port":peer.address.port(),"username":"service","password":"MAILBOX-SECRET-CANARY","tls":true,"folder":"INBOX","frequency":60});
     let created = request(
@@ -743,9 +836,9 @@ fn reporting_api_shares_access_preserves_secrets_and_rejects_stale_and_malformed
     let mut process = Process::start(directory.path(), "admin");
     let base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
     let client = client();
-    database(
+    seed(
         directory.path(),
-        "UPDATE users SET password_change_required=0; UPDATE ruphish_settings SET reporting_mailboxes_enabled=1,webhooks_enabled=1; INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(2,'other','other-key',2,0,0); INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,url,status) VALUES(91,1,'Owner report','https://training.test','Completed'); INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES(91,91,1,'abc123','person@example.test','Email Sent',1);",
+        "UPDATE users SET password_change_required=0; UPDATE ruphish_settings SET reporting_mailboxes_enabled=1,webhooks_enabled=1; INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(2,'other','other-key',2,0,0); INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,url,status) VALUES(91,1,'Owner report','https://training.test','Completed'); INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(91,91,1,'abc123','person@example.test');",
     );
     for path in ["/api/campaigns/91/results", "/api/campaigns/91/export"] {
         assert_eq!(
@@ -954,7 +1047,13 @@ fn reporting_api_shares_access_preserves_secrets_and_rejects_stale_and_malformed
         1
     );
     let analysis = get(&client, &base, "/api/campaigns/91/results");
-    assert_eq!(analysis["recipients"][0]["historical_reported"], true);
+    // A stored report flag without a report event is not a report: events are the authority.
+    assert_eq!(analysis["recipients"][0]["counts"]["reported"], 0);
+    assert!(
+        analysis["recipients"][0]
+            .get("historical_reported")
+            .is_none()
+    );
     assert_eq!(analysis["unique"]["reported"], 0);
     let mailbox_path = format!("{base}/api/reporting-mailboxes/{id}");
     for (key, revision, status) in [
@@ -1005,18 +1104,22 @@ fn analysis_multiselect_filters_chart_pages_and_exports_and_rejects_invalid_iden
     let mut process = Process::start(directory.path(), "admin");
     let base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
     let client = client();
-    database(directory.path(), "UPDATE users SET password_change_required=0;
+    seed(directory.path(), "UPDATE users SET password_change_required=0;
         INSERT INTO campaigns(id,user_id,name,url,status) VALUES(91,1,'Analysis selection','https://training.test','Completed'),(92,1,'Other campaign','https://training.test','Completed');
-        INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES
-        (91,91,1,'r91','a@example.test','Email Sent',0),(92,91,1,'r92','b@example.test','Email Sent',0),(93,91,1,'r93','c@example.test','Email Sent',0),(94,92,1,'r94','outside@example.test','Email Sent',0);
-        INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES
+        INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES
+        (91,91,1,'r91','a@example.test'),(92,91,1,'r92','b@example.test'),(93,91,1,'r93','c@example.test'),(94,92,1,'r94','outside@example.test');
+        INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES(91,91,'accepted',1790856000);");
+    observe(
+        directory.path(),
+        "VALUES
         (91,'a@example.test','2026-10-01T12:00:01Z','email_opened','{}'),
         (91,'b@example.test','2026-10-02T12:00:42Z','link_clicked','{}'),
         (91,'c@example.test','2026-10-03T12:00:59Z','email_opened','{}'),
-        (91,'a@example.test','2026-10-31T12:00:01Z','email_reported','{}'); UPDATE events SET recipient_id=(SELECT min(r.id) FROM results r WHERE r.campaign_id=events.campaign_id AND r.email=events.email HAVING count(*)=1) WHERE recipient_id IS NULL;");
+        (91,'a@example.test','2026-10-31T12:00:01Z','email_reported','{}')",
+    );
     database(
         directory.path(),
-        "UPDATE results SET first_name='Alice',last_name='Example',position='=1+1',send_date='2026-10-01T14:00:00.123456789+02:00',modified_date='2026-10-02T01:00:00-03:00' WHERE id=91",
+        "UPDATE results SET first_name='Alice',last_name='Example',position='=1+1' WHERE id=91",
     );
     let by_name = get(
         &client,
@@ -1154,9 +1257,11 @@ fn analysis_multiselect_filters_chart_pages_and_exports_and_rejects_invalid_iden
         2,
         "download must include all selected recipients"
     );
+    // Send date is the delivery due time; modification is the latest recipient event.
     assert!(
+        rows[0].ends_with(",Alice,Example,'=1+1,2026-10-01T12:00:00Z,2026-10-31T12:00:01Z"),
+        "{}",
         rows[0]
-            .ends_with(",Alice,Example,'=1+1,2026-10-01T12:00:00.123456789Z,2026-10-02T04:00:00Z")
     );
     let excel = request(
         &client,
@@ -1204,9 +1309,9 @@ fn analysis_multiselect_filters_chart_pages_and_exports_and_rejects_invalid_iden
         400
     );
     let before = get(&client, &base, "/api/campaigns/91/results");
-    database(
+    seed(
         directory.path(),
-        "INSERT INTO events(campaign_id,recipient_id,email,time,kind,source,metadata) VALUES(91,91,'a@example.test','2026-10-04T00:00:00Z','Proxied request','legacy','{}')",
+        "INSERT INTO events(campaign_id,participant_id,time,kind,source,metadata) VALUES(91,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=91),'2026-10-04T00:00:00Z','Proxied request','legacy','{}')",
     );
     let after = get(&client, &base, "/api/campaigns/91/results");
     assert_eq!(
@@ -1239,15 +1344,15 @@ fn consolidated_campaign_reads_share_identity_scope_and_bounded_history() {
     let mut process = Process::start(directory.path(), "admin");
     let base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
     let client = client();
-    database(
+    seed(
         directory.path(),
-        "UPDATE users SET password_change_required=0; INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(2,'outside','outside-key',2,0,0); INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,status) VALUES(91,1,'Completed read','Completed'),(92,2,'Outside','Completed'); INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES(91,91,1,'read-recipient','read@example.test','Email Sent',0),(92,92,2,'outside-recipient','outside@example.test','Email Sent',0);",
+        "UPDATE users SET password_change_required=0; INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(2,'outside','outside-key',2,0,0); INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,status) VALUES(91,1,'Completed read','Completed'),(92,2,'Outside','Completed'); INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(91,91,1,'read-recipient','read@example.test'),(92,92,2,'outside-recipient','outside@example.test');",
     );
     for index in 0..105 {
-        database(
+        seed(
             directory.path(),
             &format!(
-                "INSERT INTO events(campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(91,91,'read@example.test','2026-01-01T00:00:{:02}Z','link_clicked','{{}}','public')",
+                "INSERT INTO events(campaign_id,participant_id,time,kind,metadata,source) VALUES(91,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=91),'2026-01-01T00:00:{:02}Z','link_clicked','{{}}','public')",
                 index % 60
             ),
         );

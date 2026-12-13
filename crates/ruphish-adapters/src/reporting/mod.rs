@@ -69,7 +69,7 @@ pub(crate) fn recipient_order(filter: &Filter, provider: &str) -> String {
     let (column, text) = match filter.sort {
         S::Email => ("email", true),
         S::Name => ("TRIM(name)", true),
-        S::Delivery => ("COALESCE(delivery,'')", true),
+        S::Delivery => ("delivery", true),
         S::Accepted => ("accepted", false),
         S::Opened => ("opened", false),
         S::Clicked => ("clicked", false),
@@ -145,4 +145,56 @@ pub(crate) fn participant_buckets(
         time += width;
     }
     buckets
+}
+
+/// The campaign creation instant in UTC seconds, from its stored text.
+pub(crate) fn created_second(created_date: Option<String>) -> Option<i64> {
+    ruphish_application::datetime::parse_stored(&created_date.unwrap_or_default())
+        .ok()
+        .map(|time| time.as_second())
+}
+
+/// One recipient row of a report page; `latest` is the recipient's latest event in UTC seconds.
+/// `storage` is the provider's classification of a read failure.
+pub(crate) fn recipient<R>(
+    row: &R,
+    created: Option<i64>,
+    storage: fn(sqlx::Error) -> Error,
+) -> Result<Recipient, Error>
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let count = |column: &str| row.try_get::<i64, _>(column).map_err(storage);
+    Ok(Recipient {
+        id: row.try_get("id").map_err(storage)?,
+        email: row.try_get("email").map_err(storage)?,
+        name: row
+            .try_get::<String, _>("name")
+            .map_err(storage)?
+            .trim()
+            .into(),
+        // Every recipient has a delivery; a missing row is corrupt state.
+        delivery: ruphish_domain::campaign::DeliveryState::from_stored(
+            &row.try_get::<String, _>("delivery").map_err(storage)?,
+        )
+        .ok_or(Error::Internal)?,
+        first_name: row.try_get("first_name").map_err(storage)?,
+        last_name: row.try_get("last_name").map_err(storage)?,
+        position: row.try_get("position").map_err(storage)?,
+        send_date: row.try_get("due").map_err(storage)?,
+        modified_date: ruphish_domain::campaign::recipient_modified(
+            row.try_get("latest").map_err(storage)?,
+            created,
+        ),
+        counts: [
+            count("accepted")?,
+            count("opened")?,
+            count("clicked")?,
+            count("submitted")?,
+            count("reports")?,
+        ],
+    })
 }

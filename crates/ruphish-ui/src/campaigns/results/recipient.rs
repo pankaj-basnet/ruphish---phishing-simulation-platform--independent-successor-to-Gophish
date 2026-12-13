@@ -152,7 +152,7 @@ fn detail(api: Api, campaign: i64, recipient: i64) -> impl IntoView {
                                     .get()
                                     .map(|r| crate::localization::delivery_label(
                                         i18n,
-                                        r.delivery.map_or("historical", |s| s.as_str()),
+                                        r.delivery.as_str(),
                                     ))
                             }}
                         </span>
@@ -179,11 +179,6 @@ fn detail(api: Api, campaign: i64, recipient: i64) -> impl IntoView {
                                                         });
                                                     if count > 0 {
                                                         format!("{count}×")
-                                                    } else if index == 4
-                                                        && person.get().is_some_and(|r| r.historical_reported)
-                                                    {
-                                                        leptos_i18n::t_string!(i18n, ui.recipient_historical_report)
-                                                            .into()
                                                     } else {
                                                         leptos_i18n::t_string!(i18n, ui.no_observation).into()
                                                     }

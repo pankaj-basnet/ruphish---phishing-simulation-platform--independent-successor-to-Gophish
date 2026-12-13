@@ -5,6 +5,8 @@ mod drafts;
 mod queue;
 
 use crate::database::postgres::InsertId;
+use crate::database::{events::NewEvent, postgres::events};
+use ruphish_domain::{events::Kind as EventKind, reporting::Mode as ReportingMode};
 
 mod idempotency {
     crate::campaigns::idempotency::repository!(sqlx::PgConnection, true);
@@ -152,11 +154,15 @@ async fn load_aggregate(
     let frozen = snapshot(c, id).await?;
     let resources = vec![frozen.template(), frozen.page(), frozen.sender()];
     let mut results = Vec::new();
-    for r in sqlx::query("SELECT * FROM results WHERE campaign_id=$1 ORDER BY id")
-        .bind(id)
-        .fetch_all(&mut *c)
-        .await
-        .map_err(storage)?
+    for r in sqlx::query(
+        "SELECT r.id,r.r_id,r.email,r.first_name,r.last_name,r.position,d.state AS delivery,d.due \
+         FROM results r LEFT JOIN ruphish_delivery d ON d.result_id=r.id \
+         WHERE r.campaign_id=$1 ORDER BY r.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *c)
+    .await
+    .map_err(storage)?
     {
         results.push(RecipientResult {
             id: r.try_get("id").map_err(storage)?,
@@ -167,16 +173,9 @@ async fn load_aggregate(
                 last_name: text(&r, "last_name")?,
                 position: text(&r, "position")?,
             },
-            status: text(&r, "status")?,
-            ip: String::new(),
-            latitude: 0.0,
-            longitude: 0.0,
-            reported: r
-                .try_get::<Option<bool>, _>("reported")
-                .map_err(storage)?
-                .unwrap_or(false),
-            send_date: text(&r, "send_date")?,
-            modified_date: text(&r, "modified_date")?,
+            // Every recipient has a delivery; a missing row is corrupt state, not history.
+            delivery: DeliveryState::from_stored(&text(&r, "delivery")?).ok_or(Error::Internal)?,
+            due: r.try_get("due").map_err(storage)?,
         });
     }
     let mut events = Vec::new();
@@ -207,13 +206,20 @@ async fn load_aggregate(
         .await
         .map_err(storage)?
         .map(|p| {
-            Ok::<_, Error>(InteractionPolicy {
+            let policy = InteractionPolicy {
                 track_opens: p.try_get("track_opens").map_err(storage)?,
                 redirect_url: text(&p, "redirect_url")?,
                 learning_page_id: p.try_get("learning_page_id").map_err(storage)?,
-            })
+            };
+            let mode =
+                ReportingMode::from_stored(&text(&p, "reporting_mode")?).ok_or(Error::Internal)?;
+            Ok::<_, Error>((policy, mode))
         })
         .transpose()?;
+    // Campaigns without recorded policy predate reporting modes and are identified.
+    let (policy, reporting) = policy.map_or((None, ReportingMode::Identified), |(policy, mode)| {
+        (Some(policy), mode)
+    });
     let mut groups = Vec::new();
     if include_groups {
         let group_ids: Vec<i64> = sqlx::query_scalar(
@@ -250,6 +256,7 @@ async fn load_aggregate(
         results,
         events,
         policy,
+        reporting,
     })
 }
 async fn header(c: &mut PgConnection, id: i64) -> Result<CampaignHeader, Error> {
@@ -478,15 +485,16 @@ impl Repository for Campaigns {
         crate::database::postgres::events::remove_campaign(&mut tx, id)
             .await
             .map_err(storage)?;
+        crate::database::postgres::participants::remove_campaign(&mut tx, id)
+            .await
+            .map_err(storage)?;
         for sql in [
             "DELETE FROM ruphish_legacy_queue_issues WHERE mail_log_id IN (SELECT id FROM mail_logs WHERE campaign_id=$1)",
             "DELETE FROM ruphish_delivery_attempt WHERE result_id IN (SELECT id FROM results WHERE campaign_id=$1)",
             "DELETE FROM ruphish_delivery WHERE campaign_id=$1",
-            "DELETE FROM ruphish_event_receipts WHERE result_id IN (SELECT id FROM results WHERE campaign_id=$1)",
             "DELETE FROM ruphish_campaign_domains WHERE campaign_id=$1",
             "DELETE FROM ruphish_campaign_policy WHERE campaign_id=$1",
             "DELETE FROM ruphish_campaign_groups WHERE campaign_id=$1",
-            "DELETE FROM events WHERE campaign_id=$1",
             "DELETE FROM results WHERE campaign_id=$1",
             "DELETE FROM mail_logs WHERE campaign_id=$1",
             "DELETE FROM campaigns WHERE id=$1",
@@ -747,30 +755,29 @@ impl Repository for Campaigns {
             .execute(&mut *tx)
             .await
             .map_err(storage)?;
-        sqlx::query("UPDATE results SET status=CASE WHEN status IN ('Email Opened','Clicked Link','Submitted Data') THEN status ELSE $1 END,send_date=$2,modified_date=$3 WHERE id=$4").bind(if target == DeliveryState::Accepted {"Email Sent"} else {"Sending"}).bind(stamp(now)?).bind(stamp(now)?).bind(result).execute(&mut *tx).await.map_err(storage)?;
-        if target == DeliveryState::Accepted {
-            let inserted = sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) SELECT r.campaign_id,r.email,$1,'email_sent',$2,r.id FROM results r WHERE r.id=$3 AND NOT EXISTS(SELECT 1 FROM event_history e WHERE e.campaign_id=r.campaign_id AND e.recipient_id=r.id AND e.message='Email Sent') RETURNING id")
-                .bind(stamp(now)?)
-                .bind(serde_json::json!({"action":action,"actor":caller.id}).to_string())
-                .bind(result).fetch_optional(&mut *tx).await.map_err(storage)?;
-            if let Some(inserted) = inserted {
-                crate::database::postgres::events::publish(
-                    &mut tx,
-                    inserted.insert_id().map_err(storage)?,
-                    "application",
-                )
-                .await
-                .map_err(storage)?;
-            }
-        }
-        let inserted=sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) SELECT campaign_id,email,$1,'delivery_reconciled',$2,id FROM results WHERE id=$3 RETURNING id").bind(stamp(now)?).bind(serde_json::json!({"action":action,"actor":caller.id}).to_string()).bind(result).fetch_one(&mut *tx).await.map_err(storage)?;
-        crate::database::postgres::events::publish(
+        let time = stamp(now)?;
+        let subject = crate::database::postgres::participants::subject(
             &mut tx,
-            inserted.insert_id().map_err(storage)?,
-            "application",
+            ruphish_domain::reporting::CampaignId::new(campaign),
+            ruphish_domain::reporting::RecipientId::new(result),
         )
         .await
         .map_err(storage)?;
+        let event = |kind| {
+            NewEvent::reconciliation(subject, &time, kind, action, caller.id).ok_or(Error::Internal)
+        };
+        if target == DeliveryState::Accepted {
+            let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_history WHERE campaign_id=$1 AND recipient_id=$2 AND message='Email Sent')")
+                .bind(campaign).bind(result).fetch_one(&mut *tx).await.map_err(storage)?;
+            if !sent {
+                events::record(&mut tx, &event(EventKind::EmailSent)?)
+                    .await
+                    .map_err(storage)?;
+            }
+        }
+        events::record(&mut tx, &event(EventKind::DeliveryReconciled)?)
+            .await
+            .map_err(storage)?;
         tx.commit()
             .await
             .map_err(|e| Error::Storage(crate::database::postgres::commit_error(e)))?;
@@ -852,22 +859,22 @@ impl Campaigns {
             .execute(&mut *tx)
             .await
             .map_err(storage)?;
-        sqlx::query("INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url,learning_page_id,track_opens) VALUES($1,$2,$3,$4)")
+        sqlx::query("INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url,learning_page_id,track_opens,reporting_mode) VALUES($1,$2,$3,$4,$5)")
             .bind(id)
             .bind(&p.policy.redirect_url)
             .bind(p.policy.learning_page_id)
             .bind(p.policy.track_opens)
+            .bind(input.reporting.as_str())
             .execute(&mut *tx)
             .await
             .map_err(storage)?;
-        let inserted=sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES($1,'',$2,'campaign_created','') RETURNING id").bind(id).bind(&created).fetch_one(&mut *tx).await.map_err(storage)?;
-        crate::database::postgres::events::publish(
+        events::record(
             &mut tx,
-            inserted.insert_id().map_err(storage)?,
-            "application",
+            &NewEvent::campaign_created(ruphish_domain::reporting::CampaignId::new(id), &created),
         )
         .await
         .map_err(storage)?;
+        let mut audience = Vec::with_capacity(p.recipients.len());
         for (index, r) in p.recipients.iter().enumerate() {
             let due = send_date(p.launch, input.send_by, index, p.recipients.len())
                 .ok_or_else(|| Error::Invalid("Campaign schedule overflow".into()))?;
@@ -878,9 +885,17 @@ impl Campaigns {
                     break candidate;
                 }
             };
-            let result=sqlx::query("INSERT INTO results(campaign_id,user_id,r_id,email,first_name,last_name,position,status,ip,latitude,longitude,send_date,reported,modified_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8, '',0,0,$9,FALSE,$10) RETURNING id").bind(id).bind(caller.id).bind(rid).bind(&r.email).bind(&r.first_name).bind(&r.last_name).bind(&r.position).bind(if due<=now {"Sending"} else {"Scheduled"}).bind(stamp(due)?).bind(&created).fetch_one(&mut *tx).await.map_err(storage)?.insert_id().map_err(storage)?;
+            let result=sqlx::query("INSERT INTO results(campaign_id,user_id,r_id,email,first_name,last_name,position) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id").bind(id).bind(caller.id).bind(rid).bind(&r.email).bind(&r.first_name).bind(&r.last_name).bind(&r.position).fetch_one(&mut *tx).await.map_err(storage)?.insert_id().map_err(storage)?;
             sqlx::query("INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES($1,$2,'ready',$3)").bind(result).bind(id).bind(due).execute(&mut *tx).await.map_err(storage)?;
+            audience.push(ruphish_domain::reporting::RecipientId::new(result));
         }
+        // Reporting identities exist before any send or observation can reference them.
+        crate::database::postgres::participants::allocate(
+            &mut tx,
+            ruphish_domain::reporting::CampaignId::new(id),
+            &audience,
+        )
+        .await?;
         if let Some(request) = &input.idempotency {
             idempotency::remember(&mut tx, caller.id, Operation::Campaign, request, id).await?;
         }

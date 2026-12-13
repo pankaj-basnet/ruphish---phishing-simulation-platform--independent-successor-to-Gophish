@@ -295,10 +295,11 @@ fn lifecycle_transport_and_history_states_cannot_be_interchanged() {
         AttemptState::Abandoned
     );
     assert!(serde_json::from_value::<AttemptState>(json!("ready")).is_err());
+    // Every recipient has a delivery state; neither null nor absence is accepted.
     let mut value = fixture["analysis"].clone();
-    value["recipients"][0]["delivery"] = Value::Null;
-    let absent: Results = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(absent.recipients[0].delivery, None);
+    let mut null = value.clone();
+    null["recipients"][0]["delivery"] = Value::Null;
+    assert!(serde_json::from_value::<Results>(null).is_err());
     value["recipients"][0]
         .as_object_mut()
         .unwrap()

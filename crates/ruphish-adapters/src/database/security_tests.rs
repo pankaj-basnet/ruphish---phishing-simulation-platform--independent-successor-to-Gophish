@@ -11,6 +11,19 @@ use ruphish_application::{
 };
 use std::sync::Arc;
 
+/// Publish the newest raw fixture event through the writer's outbox statement.
+async fn enqueue_latest(pool: &sqlx::SqlitePool) {
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM events")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(crate::database::events::outbox(false)))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 fn admin() -> Identity {
     Identity { id: 1, epoch: 0 }
 }
@@ -245,7 +258,8 @@ async fn deleted_webhooks_do_not_connect_after_claiming() {
         )
         .await
         .unwrap();
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) SELECT campaign_id,email,'2026-10-22T00:00:00Z','link_clicked','{}',id FROM results LIMIT 1").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO events(campaign_id,time,kind,metadata,participant_id) SELECT r.campaign_id,'2026-10-22T00:00:00Z','link_clicked','{}',l.participant_id FROM results r JOIN ruphish_participant_recipients l ON l.result_id=r.id ORDER BY r.id LIMIT 1").execute(&pool).await.unwrap();
+    enqueue_latest(&pool).await;
     let policy = Policy::new(&["127.0.0.1".into()]).unwrap();
     let queue = CancelBeforeSend {
         repo: Integrations::new(pool.clone(), policy.clone()),
@@ -336,7 +350,8 @@ async fn integration_identity_preserves_populated_history_across_restarts() {
         )
         .await
         .unwrap();
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) SELECT campaign_id,email,'2026-10-22T00:00:00Z','link_clicked','{}',id FROM results LIMIT 1").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO events(campaign_id,time,kind,metadata,participant_id) SELECT r.campaign_id,'2026-10-22T00:00:00Z','link_clicked','{}',l.participant_id FROM results r JOIN ruphish_participant_recipients l ON l.result_id=r.id ORDER BY r.id LIMIT 1").execute(&pool).await.unwrap();
+    enqueue_latest(&pool).await;
     let delivery = worker.claim_webhook(1_800_000_000).await.unwrap().unwrap();
     let tables = [
         "ruphish_mailboxes",
@@ -440,8 +455,9 @@ async fn webhook_claims_keep_only_closed_client_categories_and_preserve_them_on_
         .await
         .unwrap();
     let client = r#"{"browser":"firefox","os":"linux","device":"desktop"}"#;
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id,client) SELECT campaign_id,email,'2026-10-22T00:00:00Z','link_clicked',?,id,? FROM results LIMIT 1")
+    sqlx::query("INSERT INTO events(campaign_id,time,kind,metadata,participant_id,client) SELECT r.campaign_id,'2026-10-22T00:00:00Z','link_clicked',?,l.participant_id,? FROM results r JOIN ruphish_participant_recipients l ON l.result_id=r.id ORDER BY r.id LIMIT 1")
         .bind(r#"{"user_agent":"SECRET-CLIENT-CANARY","ip":"192.0.2.19","password":"SECRET-CLIENT-CANARY"}"#).bind(client).execute(&pool).await.unwrap();
+    enqueue_latest(&pool).await;
     let queue = Integrations::new(pool.clone(), Policy::default());
     let now = ruphish_application::datetime::now().as_second();
     let claim = queue.claim_webhook(now).await.unwrap().unwrap();

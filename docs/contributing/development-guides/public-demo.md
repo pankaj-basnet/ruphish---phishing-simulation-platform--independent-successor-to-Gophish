@@ -93,6 +93,7 @@ Temporary campaign drafts preserve the normal UI save-and-redirect behavior with
 - `crates/ruphish-ui/web/demo/http.mjs` and `build-demo.mjs`: browser-only request executor and generated bundle.
 - `crates/ruphish-ui/web/demo/export.mjs`: synthetic CSV/XLSX serialization with production export columns.
 - `crates/ruphish-ui/web/demo/csv.mjs`: bounded, nonpersistent CSV review for the demo; `demo/recipient-csv-cases.json` supplies shared real-server/demo acceptance expectations.
+- `demo/derived-date-cases.json`: event corrections and the send and modified dates they derive, applied by the real repositories on every provider and by the demo API, so both derive recipient dates the same way.
 - `crates/ruphish-ui/src/shared/components/toasts.rs`: shared demo notifications; feature modules announce success only after their normal response validation.
 - `crates/ruphish-ui/src/account/pages.rs`, locale files, and shared CSS: demo notice, credentials, accessible feedback, and translations.
 - `demo/tests/` and `crates/ruphish-ui/tests/demo_contracts.rs`: independent demo functionality, real DTO decoding, static routing, and installed SQLite seed/reopen checks.

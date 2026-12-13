@@ -13,7 +13,7 @@ const sections = [
   ['User guide', 'user-guide'],
   ['Administration', 'administration'],
   ['HTTP API', 'api'],
-  ['Migration from Gophish', 'migration'],
+  ['Migration and upgrades', 'migration'],
   ['Contributing', 'contributing'],
 ];
 

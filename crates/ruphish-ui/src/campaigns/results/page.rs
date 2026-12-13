@@ -530,18 +530,6 @@ fn detail(api: Api, id: i64) -> impl IntoView {
                                                                     })
                                                             }) />
                                                         </Show>
-                                                        <Show when=move || {
-                                                            index == 4
-                                                                && row
-                                                                    .get()
-                                                                    .is_some_and(|(page, position)| {
-                                                                        page.recipients
-                                                                            .get(position)
-                                                                            .is_some_and(|r| r.historical_reported)
-                                                                    })
-                                                        }>
-                                                            <small>{tr!(ui.legacy_report_time_unknown)}</small>
-                                                        </Show>
                                                     </td>
                                                 }
                                             })

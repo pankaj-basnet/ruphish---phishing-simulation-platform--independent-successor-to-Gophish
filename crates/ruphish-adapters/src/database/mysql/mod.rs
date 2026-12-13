@@ -13,6 +13,7 @@ pub(crate) mod interactions;
 mod inventory_sql;
 mod locks;
 pub(crate) mod overview;
+mod participants;
 pub(crate) mod previews;
 pub mod profile_diagnostics;
 pub(crate) mod reporting;

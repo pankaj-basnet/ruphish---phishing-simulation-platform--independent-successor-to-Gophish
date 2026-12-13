@@ -43,7 +43,7 @@ pub enum Output {
     Empty,
     /// Public campaign transparency metadata.
     Transparency {
-        /// Saved send timestamp.
+        /// Delivery due time.
         send_date: String,
     },
     /// Submission accepted with an optional validated destination.
@@ -69,13 +69,10 @@ pub trait Public: Send + Sync {
 
 /// Owned data from a host-bound read, safe to use after releasing the connection.
 pub struct Snapshot {
-    /// Recipient result identity.
-    pub result_id: i64,
-    /// Owning campaign identity.
-    pub campaign_id: i64,
-    /// Recipient address used for event correlation, not submitted form data.
-    pub email: String,
-    /// Saved send timestamp for transparency.
+    /// Reporting participant allocated for the recipient, with its campaign; the event,
+    /// receipt and capacity of the interaction all belong to it.
+    pub participant: crate::reporting::Participant,
+    /// Delivery due time for transparency.
     pub send_date: String,
     /// Recipient-specific rendering input, present only when needed.
     pub rendering: Option<RenderInput>,

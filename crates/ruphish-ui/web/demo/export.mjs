@@ -106,7 +106,6 @@ const recipientHeaders = [
   'Click events',
   'Submission events',
   'Report events',
-  'Historical reported',
   'First Name',
   'Last Name',
   'Position',
@@ -127,29 +126,11 @@ const eventHeaders = [
   'Device',
 ];
 
-function storedDate(value) {
-  if (typeof value !== 'string') {
-    return '';
-  }
-  const match = value.match(
-    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/,
-  );
-  if (!match) {
-    return '';
-  }
-  const civil = `${match[1]}T${match[2]}`;
-  const check = new Date(`${civil}Z`);
-  const date = new Date(`${civil}${match[4]}`);
-  if (
-    !Number.isFinite(check.getTime()) ||
-    check.toISOString().slice(0, 19) !== civil ||
-    !Number.isFinite(date.getTime())
-  ) {
-    return '';
-  }
-  const fraction = (match[3] ?? '').replace(/0+$/, '');
-  const utc = `${date.toISOString().slice(0, 19)}${fraction ? `.${fraction}` : ''}Z`;
-  return utc === '0001-01-01T00:00:00Z' ? '' : utc;
+// UTC seconds as a cell; Go zero time stays blank, as in production exports.
+function secondsDate(seconds) {
+  return Number.isSafeInteger(seconds) && seconds !== -62135596800
+    ? new Date(seconds * 1000).toISOString().replace(/\.000Z$/, 'Z')
+    : '';
 }
 
 const protectedText = (value) => {
@@ -206,14 +187,13 @@ export function exportResponse(value, query) {
       r.id,
       r.email,
       r.name,
-      r.delivery ?? 'historical',
+      r.delivery,
       ...countValues(r.counts),
-      String(r.historical_reported),
       r.first_name ?? '',
       r.last_name ?? '',
       r.position ?? '',
-      storedDate(r.send_date),
-      storedDate(r.modified_date),
+      secondsDate(r.send_date),
+      secondsDate(r.modified_date),
     ]),
   ];
   const events = [

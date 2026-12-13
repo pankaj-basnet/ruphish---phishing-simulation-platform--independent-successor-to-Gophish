@@ -28,39 +28,40 @@ impl WebhookQueue for Integrations {
         let mut tx = crate::database::postgres::locks::write(&self.pool)
             .await
             .map_err(db)?;
-        let webhook:Option<i64> = sqlx::query_scalar("SELECT j.webhook_id FROM ruphish_webhook_jobs j JOIN webhooks w ON w.id=j.webhook_id AND w.is_active=TRUE AND (SELECT webhooks_enabled FROM ruphish_settings WHERE id=1) JOIN ruphish_webhook_state s ON s.webhook_id=w.id AND s.revision=j.revision WHERE (j.state IN ('queued','retry') AND j.due<=$1) OR (j.state='running' AND j.lease<=$2) ORDER BY j.due,j.id LIMIT 1").bind(clock).bind(clock).fetch_optional(&mut *tx).await.map_err(db)?;
-        let Some(webhook) = webhook else {
-            tx.commit()
-                .await
-                .map_err(|e| Error::Storage(crate::database::postgres::commit_error(e)))?;
-            return Ok(None);
-        };
-        if sqlx::query(
-            "SELECT id FROM webhooks WHERE id=$1 AND is_active=TRUE FOR UPDATE SKIP LOCKED",
-        )
-        .bind(webhook)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?
-        .is_none()
-        {
-            tx.commit()
-                .await
-                .map_err(|e| Error::Storage(crate::database::postgres::commit_error(e)))?;
-            return Ok(None);
+        // Each webhook delivers one job at a time. A claimer skips a webhook another claimer
+        // holds and takes the next one with due work, so concurrent claimers never idle on a
+        // single webhook while other webhooks wait.
+        let candidates: Vec<i64> = sqlx::query_scalar("SELECT j.webhook_id FROM ruphish_webhook_jobs j JOIN webhooks w ON w.id=j.webhook_id AND w.is_active=TRUE AND (SELECT webhooks_enabled FROM ruphish_settings WHERE id=1) JOIN ruphish_webhook_state s ON s.webhook_id=w.id AND s.revision=j.revision WHERE (j.state IN ('queued','retry') AND j.due<=$1) OR (j.state='running' AND j.lease<=$2) GROUP BY j.webhook_id ORDER BY min(j.due),min(j.id)").bind(clock).bind(clock).fetch_all(&mut *tx).await.map_err(db)?;
+        let mut claimed = None;
+        for webhook in candidates {
+            if sqlx::query(
+                "SELECT id FROM webhooks WHERE id=$1 AND is_active=TRUE FOR UPDATE SKIP LOCKED",
+            )
+            .bind(webhook)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+            .is_none()
+            {
+                continue;
+            }
+            let expired:Vec<i64> = sqlx::query_scalar("SELECT id FROM ruphish_webhook_jobs WHERE webhook_id=$1 AND state='running' AND lease<=$2 FOR UPDATE").bind(webhook).bind(clock).fetch_all(&mut *tx).await.map_err(db)?;
+            for id in expired {
+                sqlx::query("UPDATE ruphish_webhook_jobs SET state=CASE WHEN attempt>=8 THEN 'failed' ELSE 'retry' END,code='outcome_unconfirmed' WHERE id=$1").bind(id).execute(&mut *tx).await.map_err(db)?;
+                sqlx::query(crate::database::postgres::worker_sql::WEBHOOK)
+                    .bind(clock)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            }
+            let job:Option<i64> = sqlx::query_scalar("SELECT j.id FROM ruphish_webhook_jobs j WHERE j.webhook_id=$1 AND j.state IN ('queued','retry') AND j.due<=$2 AND EXISTS(SELECT 1 FROM ruphish_webhook_state s WHERE s.webhook_id=j.webhook_id AND s.revision=j.revision) ORDER BY j.due,j.id LIMIT 1 FOR UPDATE SKIP LOCKED").bind(webhook).bind(clock).fetch_optional(&mut *tx).await.map_err(db)?;
+            if job.is_some() {
+                claimed = job;
+                break;
+            }
         }
-        let expired:Vec<i64> = sqlx::query_scalar("SELECT id FROM ruphish_webhook_jobs WHERE webhook_id=$1 AND state='running' AND lease<=$2 FOR UPDATE").bind(webhook).bind(clock).fetch_all(&mut *tx).await.map_err(db)?;
-        for id in expired {
-            sqlx::query("UPDATE ruphish_webhook_jobs SET state=CASE WHEN attempt>=8 THEN 'failed' ELSE 'retry' END,code='outcome_unconfirmed' WHERE id=$1").bind(id).execute(&mut *tx).await.map_err(db)?;
-            sqlx::query(crate::database::postgres::worker_sql::WEBHOOK)
-                .bind(clock)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
-        let job:Option<i64> = sqlx::query_scalar("SELECT j.id FROM ruphish_webhook_jobs j WHERE j.webhook_id=$1 AND j.state IN ('queued','retry') AND j.due<=$2 AND EXISTS(SELECT 1 FROM ruphish_webhook_state s WHERE s.webhook_id=j.webhook_id AND s.revision=j.revision) ORDER BY j.due,j.id LIMIT 1 FOR UPDATE SKIP LOCKED").bind(webhook).bind(clock).fetch_optional(&mut *tx).await.map_err(db)?;
-        let Some(job) = job else {
+        let Some(job) = claimed else {
             tx.commit()
                 .await
                 .map_err(|e| Error::Storage(crate::database::postgres::commit_error(e)))?;

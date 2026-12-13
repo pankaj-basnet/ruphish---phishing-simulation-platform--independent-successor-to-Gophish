@@ -1,11 +1,19 @@
 import { defineRouteMiddleware, type StarlightRouteData } from '@astrojs/starlight/route-data';
 import { repository, pageTitle } from './site';
 
+// Folder names are lowercase; these words keep their usual spelling in sentence-case labels.
+const properWords: Record<string, string> = { api: 'API', gophish: 'Gophish' };
+
+function folderLabel(name: string) {
+  const words = name.split('-').map((word) => properWords[word] ?? word);
+  return [words[0].charAt(0).toUpperCase() + words[0].slice(1), ...words.slice(1)].join(' ');
+}
+
 function capitalizeFolderLabels(entries: StarlightRouteData['sidebar']) {
   for (const entry of entries) {
     if (entry.type !== 'group') continue;
     if ('autogenerate' in entry) {
-      entry.label = (entry.label.charAt(0).toUpperCase() + entry.label.slice(1)).replaceAll('-', ' ');
+      entry.label = folderLabel(entry.label);
     }
     capitalizeFolderLabels(entry.entries);
   }

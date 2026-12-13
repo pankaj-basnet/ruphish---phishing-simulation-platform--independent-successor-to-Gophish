@@ -256,7 +256,6 @@
         },
         "delivery": "accepted",
         "email": "browser@example.test",
-        "historical_reported": false,
         "id": 1,
         "name": "Browser Tester"
       }

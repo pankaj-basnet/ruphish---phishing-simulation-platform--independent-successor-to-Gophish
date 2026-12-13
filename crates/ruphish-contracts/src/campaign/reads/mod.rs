@@ -297,13 +297,10 @@ pub struct ResultRecipient {
     pub email: String,
     /// Administrator-supplied name.
     pub name: String,
-    /// Transport outcome, or null when no native delivery record exists.
-    #[serde(deserialize_with = "nullable")]
-    pub delivery: Option<ruphish_domain::campaign::DeliveryState>,
+    /// Current transport outcome.
+    pub delivery: ruphish_domain::campaign::DeliveryState,
     /// Observed event counts.
     pub counts: crate::reporting::Counts,
-    /// Legacy report state without an observed timestamp.
-    pub historical_reported: bool,
 }
 
 /// One effective observation; no participant-entered values.

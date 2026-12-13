@@ -7,7 +7,7 @@ sidebar:
 
 Use MySQL 8.4 or 9.7 LTS with InnoDB. You need an existing server reachable from Ruphish and a dedicated database account. MariaDB and other MySQL release lines are not accepted substitutes.
 
-For an existing Gophish database, follow [Migration from Gophish](../../../migration/migrate-the-database.md) before starting Ruphish against it. The steps below are for a new installation.
+For an existing Gophish database, follow [Migration from Gophish](../../../migration/from-gophish/migrate-the-database.md) before starting Ruphish against it. The steps below are for a new installation.
 
 ## Prepare the database
 

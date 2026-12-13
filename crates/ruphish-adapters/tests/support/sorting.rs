@@ -7,9 +7,11 @@ use ruphish_domain::{
 
 const SETUP: &str = "UPDATE users SET password_change_required=false;
 INSERT INTO campaigns(id,user_id,name,status,launch_date) VALUES(900,1,'Same','Completed','2026-01-01T00:00:00Z'),(901,1,'Same','Completed','2026-01-01T02:00:00+02:00'),(902,1,'','Completed',NULL),(903,1,'\u{e000}','Completed','2026-01-01T00:00:00.000000001Z'),(904,1,'\u{1f600}','Completed','2026-01-01T00:00:00.000000002Z');
-INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,status,reported) VALUES(9001,900,1,'sort-1','z@example.test','Same','','Email Sent',false),(9002,900,1,'sort-2','a@example.test','Same','','Email Sent',false),(9003,900,1,'sort-3','c@example.test','','','Email Sent',false),(9004,900,1,'sort-4','b@example.test','\u{e000}','','Email Sent',false),(9005,900,1,'sort-5','d@example.test','\u{1f600}','','Email Sent',true);
-INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES(9001,900,'accepted',10),(9002,900,'failed',2),(9003,900,'accepted',2),(9004,900,'cancelled',5),(9005,900,'failed',1);
-INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(9101,900,9002,'a@example.test','2026-01-01T00:00:00Z','email_opened','{}','public'),(9102,900,9002,'a@example.test','2026-01-01T02:00:00.000000001+02:00','email_opened','{}','public'),(9103,900,9004,'b@example.test','2026-01-01T00:00:00.000000002Z','email_opened','{}','public'),(9104,900,9005,'d@example.test','2026-01-01T00:00:03Z','form_submitted','{\"password_present\":true}','public'),(9105,900,9003,'c@example.test','2026-01-01T00:00:04Z','form_submitted','{\"password_present\":false}','public');";
+INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name) VALUES(9001,900,1,'sort-1','z@example.test','Same',''),(9002,900,1,'sort-2','a@example.test','Same',''),(9003,900,1,'sort-3','c@example.test','',''),(9004,900,1,'sort-4','b@example.test','\u{e000}',''),(9005,900,1,'sort-5','d@example.test','\u{1f600}','');
+INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES(9001,900,'accepted',10),(9002,900,'failed',2),(9003,900,'accepted',2),(9004,900,'cancelled',5),(9005,900,'failed',1);";
+
+/// Observations of the sorting audience, recorded once it has participants.
+const SETUP_EVENTS: &str = "INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) VALUES(9101,900,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9002),'2026-01-01T00:00:00Z','email_opened','{}','public'),(9102,900,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9002),'2026-01-01T02:00:00.000000001+02:00','email_opened','{}','public'),(9103,900,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9004),'2026-01-01T00:00:00.000000002Z','email_opened','{}','public'),(9104,900,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9005),'2026-01-01T00:00:03Z','form_submitted','{\"password_present\":true}','public'),(9105,900,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9003),'2026-01-01T00:00:04Z','form_submitted','{\"password_present\":false}','public');";
 
 async fn bootstrap_sorting(db: &Database) {
     db.bootstrap(
@@ -480,7 +482,7 @@ async fn exercise(db: &Database) {
 const WORKFLOW_SETUP: &str = "UPDATE campaigns SET created_date=launch_date WHERE id BETWEEN 900 AND 904;
 INSERT INTO campaigns(id,user_id,name,status,created_date,launch_date) VALUES(980,1,'First alphabetically','Queued','2025-01-01T00:00:00Z','2030-01-01T00:00:00Z');
 INSERT INTO ruphish_campaign_drafts(id,owner_id,revision,name,configuration,schema_version,step,created,modified) VALUES(1001,1,1,'Zulu','{}',1,0,1000,2000),(1002,1,1,'Middle','{}',1,0,500,3000),(1003,1,1,'Alpha','{}',1,0,2000,2000);
-INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES(9801,980,1,'priority-1','a@example.test','Email Sent',false),(9802,980,1,'priority-2','b@example.test','Email Sent',false),(9803,980,1,'priority-3','c@example.test','Email Sent',false),(9804,980,1,'priority-4','d@example.test','Email Sent',false),(9805,980,1,'priority-5','e@example.test','Email Sent',false),(9806,980,1,'priority-6','f@example.test','Email Sent',false),(9807,980,1,'priority-7','g@example.test','Email Sent',false),(9808,980,1,'priority-8','h@example.test','Email Sent',false),(9809,980,1,'priority-9','i@example.test','Email Sent',false);
+INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES(9801,980,1,'priority-1','a@example.test'),(9802,980,1,'priority-2','b@example.test'),(9803,980,1,'priority-3','c@example.test'),(9804,980,1,'priority-4','d@example.test'),(9805,980,1,'priority-5','e@example.test'),(9806,980,1,'priority-6','f@example.test'),(9807,980,1,'priority-7','g@example.test'),(9808,980,1,'priority-8','h@example.test'),(9809,980,1,'priority-9','i@example.test');
 INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES(9801,980,'accepted',1),(9802,980,'ready',20),(9803,980,'failed',1),(9804,980,'unknown',500),(9805,980,'cancelled',1),(9806,980,'retry',10),(9807,980,'blocked',100),(9808,980,'preparing',10),(9809,980,'submitting',15);";
 
 async fn workflow_sorting(db: &Database) {
@@ -618,13 +620,13 @@ async fn workflow_sorting(db: &Database) {
     }
 }
 
-// Native transport absence must be distinct from an ambiguous submitted attempt.
-const MISSING_TRANSPORT: &str = "DELETE FROM ruphish_delivery WHERE result_id=9002; UPDATE ruphish_delivery SET state='unknown' WHERE result_id=9005;";
-async fn historical_transport(db: &Database) {
+// Cancelled unsent work must stay distinct from an ambiguous submitted attempt.
+const UNKNOWN_TRANSPORT: &str = "UPDATE ruphish_delivery SET state='unknown' WHERE result_id=9005;";
+async fn delivery_states(db: &Database) {
     let actor = db.accounts().by_name("admin").await.unwrap().identity;
     for (order, expected) in [
-        (SortDirection::Asc, vec![9002, 9001, 9003, 9004, 9005]),
-        (SortDirection::Desc, vec![9005, 9004, 9001, 9003, 9002]),
+        (SortDirection::Asc, vec![9001, 9003, 9004, 9002, 9005]),
+        (SortDirection::Desc, vec![9005, 9002, 9004, 9001, 9003]),
     ] {
         let snapshot = db
             .reporting()
@@ -652,10 +654,10 @@ async fn historical_transport(db: &Database) {
             snapshot
                 .recipients
                 .iter()
-                .find(|row| row.id == 9002)
+                .find(|row| row.id == 9004)
                 .unwrap()
                 .delivery,
-            None
+            ruphish_domain::campaign::DeliveryState::Cancelled
         );
         assert_eq!(
             snapshot
@@ -664,7 +666,7 @@ async fn historical_transport(db: &Database) {
                 .find(|row| row.id == 9005)
                 .unwrap()
                 .delivery,
-            Some(ruphish_domain::campaign::DeliveryState::Unknown)
+            ruphish_domain::campaign::DeliveryState::Unknown
         );
     }
 }
@@ -673,24 +675,27 @@ async fn historical_transport(db: &Database) {
 // every returned occurrence, including actions before and after qualification.
 const EVENT_SELECTION: &str = "
 INSERT INTO campaigns(id,user_id,name,status) VALUES(950,1,'Event selection','Completed');
-INSERT INTO results(id,campaign_id,user_id,r_id,email,status,reported) VALUES
-(9501,950,1,'selection-1','a@example.test','Email Sent',false),
-(9502,950,1,'selection-2','b@example.test','Email Sent',false),
-(9503,950,1,'selection-3','c@example.test','Email Sent',false),
-(9504,950,1,'selection-4','d@example.test','Email Sent',false);
-INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES
-(95001,950,9501,'a@example.test','2026-01-01T00:00:00Z','email_opened','{}','public'),
-(95002,950,9501,'a@example.test','2026-01-01T00:00:01Z','form_submitted','{}','public'),
-(95003,950,9501,'a@example.test','2026-01-01T00:00:02Z','link_clicked','{}','public'),
-(95004,950,9501,'a@example.test','2026-01-01T00:00:03Z','form_submitted','{}','public'),
-(95005,950,9501,'a@example.test','2026-01-01T00:00:04Z','email_reported','{}','operator'),
-(95006,950,9501,'a@example.test','2026-01-01T00:00:05Z','email_opened','{}','public'),
-(95007,950,9502,'b@example.test','2025-12-31T23:59:59Z','form_submitted','{}','public'),
-(95008,950,9502,'b@example.test','2026-01-01T00:00:02Z','link_clicked','{}','public'),
-(95009,950,9502,'b@example.test','2026-01-01T00:00:05Z','form_submitted','{}','public'),
-(95010,950,9503,'c@example.test','2026-01-01T00:00:00Z','email_reported','{}','public'),
-(95011,950,9503,'c@example.test','2026-01-01T00:00:04Z','link_clicked','{}','public'),
-(95012,950,NULL,'unattributed@example.test','2026-01-01T00:00:02Z','form_submitted','{}','legacy');";
+INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES
+(9501,950,1,'selection-1','a@example.test'),
+(9502,950,1,'selection-2','b@example.test'),
+(9503,950,1,'selection-3','c@example.test'),
+(9504,950,1,'selection-4','d@example.test');";
+/// The selection audience's observations, recorded once it has participants.
+const EVENT_SELECTION_EVENTS: &str = "
+INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) VALUES
+(95001,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9501),'2026-01-01T00:00:00Z','email_opened','{}','public'),
+(95002,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9501),'2026-01-01T00:00:01Z','form_submitted','{}','public'),
+(95003,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9501),'2026-01-01T00:00:02Z','link_clicked','{}','public'),
+(95004,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9501),'2026-01-01T00:00:03Z','form_submitted','{}','public'),
+(95005,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9501),'2026-01-01T00:00:04Z','email_reported','{}','operator'),
+(95006,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9501),'2026-01-01T00:00:05Z','email_opened','{}','public'),
+(95007,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9502),'2025-12-31T23:59:59Z','form_submitted','{}','public'),
+(95008,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9502),'2026-01-01T00:00:02Z','link_clicked','{}','public'),
+(95009,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9502),'2026-01-01T00:00:05Z','form_submitted','{}','public'),
+(95010,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9503),'2026-01-01T00:00:00Z','email_reported','{}','public'),
+(95011,950,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=9503),'2026-01-01T00:00:04Z','link_clicked','{}','public'),
+(95012,950,NULL,'2026-01-01T00:00:02Z','form_submitted','{}','legacy');
+INSERT INTO ruphish_legacy_event_attributions(event_id,email) VALUES(95012,'unattributed@example.test');";
 
 async fn event_selection(db: &Database) {
     use ruphish_domain::events::Kind;
@@ -851,8 +856,20 @@ async fn sqlite_sorted_tables_cover_complete_sets_and_exports() {
     .await
     .unwrap();
     sqlx::raw_sql(SETUP).execute(&mut inspect).await.unwrap();
+    sqlx::raw_sql(seeded_audience::SQLITE)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(SETUP_EVENTS)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
     exercise(&db).await;
     sqlx::raw_sql(WORKFLOW_SETUP)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::SQLITE)
         .execute(&mut inspect)
         .await
         .unwrap();
@@ -861,12 +878,24 @@ async fn sqlite_sorted_tables_cover_complete_sets_and_exports() {
         .execute(&mut inspect)
         .await
         .unwrap();
-    event_selection(&db).await;
-    sqlx::raw_sql(MISSING_TRANSPORT)
+    sqlx::raw_sql(seeded_audience::SQLITE)
         .execute(&mut inspect)
         .await
         .unwrap();
-    historical_transport(&db).await;
+    sqlx::raw_sql(EVENT_SELECTION_EVENTS)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    event_selection(&db).await;
+    sqlx::raw_sql(UNKNOWN_TRANSPORT)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::SQLITE)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    delivery_states(&db).await;
     db.close().await;
 }
 #[tokio::test]
@@ -878,8 +907,20 @@ async fn mysql_sorted_tables_cover_complete_sets_and_exports() {
         .unwrap();
     bootstrap_sorting(&db).await;
     sqlx::raw_sql(SETUP).execute(&mut inspect).await.unwrap();
+    sqlx::raw_sql(seeded_audience::MYSQL)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(SETUP_EVENTS)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
     exercise(&db).await;
     sqlx::raw_sql(WORKFLOW_SETUP)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::MYSQL)
         .execute(&mut inspect)
         .await
         .unwrap();
@@ -888,12 +929,24 @@ async fn mysql_sorted_tables_cover_complete_sets_and_exports() {
         .execute(&mut inspect)
         .await
         .unwrap();
-    event_selection(&db).await;
-    sqlx::raw_sql(MISSING_TRANSPORT)
+    sqlx::raw_sql(seeded_audience::MYSQL)
         .execute(&mut inspect)
         .await
         .unwrap();
-    historical_transport(&db).await;
+    sqlx::raw_sql(EVENT_SELECTION_EVENTS)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    event_selection(&db).await;
+    sqlx::raw_sql(UNKNOWN_TRANSPORT)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::MYSQL)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    delivery_states(&db).await;
     db.close().await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE `{}`",
@@ -913,8 +966,20 @@ async fn postgres_sorted_tables_cover_complete_sets_and_exports() {
     bootstrap_sorting(&db).await;
     let mut inspect = postgres_inspect(&config).await;
     sqlx::raw_sql(SETUP).execute(&mut inspect).await.unwrap();
+    sqlx::raw_sql(seeded_audience::POSTGRES)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(SETUP_EVENTS)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
     exercise(&db).await;
     sqlx::raw_sql(WORKFLOW_SETUP)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::POSTGRES)
         .execute(&mut inspect)
         .await
         .unwrap();
@@ -923,12 +988,24 @@ async fn postgres_sorted_tables_cover_complete_sets_and_exports() {
         .execute(&mut inspect)
         .await
         .unwrap();
-    event_selection(&db).await;
-    sqlx::raw_sql(MISSING_TRANSPORT)
+    sqlx::raw_sql(seeded_audience::POSTGRES)
         .execute(&mut inspect)
         .await
         .unwrap();
-    historical_transport(&db).await;
+    sqlx::raw_sql(EVENT_SELECTION_EVENTS)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    event_selection(&db).await;
+    sqlx::raw_sql(UNKNOWN_TRANSPORT)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::POSTGRES)
+        .execute(&mut inspect)
+        .await
+        .unwrap();
+    delivery_states(&db).await;
     db.close().await;
     inspect.close().await.unwrap();
     postgres_cleanup(&mut admin, &config).await;

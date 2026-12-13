@@ -79,8 +79,7 @@ Example response:
         "clicked": 1,
         "submitted": 0,
         "reported": 0
-      },
-      "historical_reported": false
+      }
     }
   ],
   "events": [
@@ -195,9 +194,8 @@ Example response:
 | `id` | `integer` | Recipient identity. |
 | `email` | `string` | Administrator-supplied address. |
 | `name` | `string` | Administrator-supplied name. |
-| `delivery` | `DeliveryState or null` | Transport outcome, or null when no native delivery record exists. |
+| `delivery` | `DeliveryState` | Current transport outcome. Every recipient has one; imported recipients without queued work carry the outcome their Gophish status recorded. |
 | `counts` | `Counts` | Observed event counts. |
-| `historical_reported` | `boolean` | Legacy report state without an observed timestamp. |
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
@@ -257,4 +255,4 @@ Example `text/csv; charset=utf-8` response for a selection with no events:
 Event ID,Recipient ID,Email,Time (UTC),Event,Source,Password present,Edited,Browser,Operating system,Device
 ```
 
-For a workbook containing both tables, request `?format=xlsx&scope=all` and save the response as `.xlsx`. Its media type is `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`; the response is binary, not JSON. Export contains the selected snapshot rather than just the current on-screen page. CSV cells beginning with spreadsheet formula characters are prefixed to prevent formula execution.
+For a workbook containing both tables, request `?format=xlsx&scope=all` and save the response as `.xlsx`. Its media type is `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`; the response is binary, not JSON. Export contains the selected snapshot rather than just the current on-screen page. Recipient send and modification dates are whole UTC seconds, while event times keep their recorded precision. CSV cells beginning with spreadsheet formula characters are prefixed to prevent formula execution.

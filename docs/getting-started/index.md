@@ -25,7 +25,7 @@ Recipients don't need Ruphish accounts to receive campaign emails or open their 
 
 ## Coming from Gophish?
 
-You can bring data from supported Gophish SQLite and MySQL databases into Ruphish. Follow [migration from Gophish](../migration/migrate-the-database.md) to check compatibility and prepare your data, and review [what changes](../migration/changes-to-review-before-migrating.md) before reusing settings or automation.
+You can bring data from supported Gophish SQLite and MySQL databases into Ruphish. Follow [migration from Gophish](../migration/from-gophish/migrate-the-database.md) to check compatibility and prepare your data, and review [what changes](../migration/from-gophish/changes-to-review-before-migrating.md) before reusing settings or automation.
 
 ## Where to go after getting started
 

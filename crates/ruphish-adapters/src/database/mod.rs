@@ -17,10 +17,12 @@
 //! ```
 
 mod errors;
+pub(crate) mod events;
 mod health;
 pub mod migrations;
 pub(crate) mod mysql;
 mod mysql_config;
+pub(crate) mod participants;
 pub(crate) mod postgres;
 mod postgres_config;
 #[cfg(test)]

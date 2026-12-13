@@ -3,6 +3,8 @@
     clippy::unwrap_used,
     reason = "Isolated functional fixture setup and assertions"
 )]
+#[path = "support/seeded_audience.rs"]
+mod seeded_audience;
 mod support;
 use ruphish_application::{auth::Identity, overview::*, resources::Error};
 use sqlx::SqlitePool;
@@ -23,10 +25,14 @@ async fn setup() -> (tempfile::TempDir, DatabaseFixture, Arc<dyn Repository>) {
     (dir, db, repo)
 }
 async fn recipient(pool: &SqlitePool, campaign: i64, email: &str) {
-    sqlx::query("INSERT INTO results(campaign_id,user_id,email,status) VALUES(?,?,?,'Email Sent')")
+    sqlx::query("INSERT INTO results(campaign_id,user_id,email) VALUES(?,?,?)")
         .bind(campaign)
         .bind(campaign)
         .bind(email)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(seeded_audience::SQLITE)
         .execute(pool)
         .await
         .unwrap();
@@ -39,8 +45,16 @@ async fn event(
     time: i64,
     details: &str,
 ) {
-    sqlx::query("INSERT INTO events(campaign_id,email,kind,time,metadata,recipient_id) VALUES(?,?,?,datetime(?,'unixepoch'),?,(SELECT min(id) FROM results WHERE campaign_id=? AND email=? HAVING count(*)=1))")
-        .bind(campaign).bind(email).bind(match kind { "Email Sent"=>"email_sent", "Email Opened"=>"email_opened", "Clicked Link"=>"link_clicked", "Submitted Data"=>"form_submitted", "Email Reported"=>"email_reported", other=>other }).bind(time).bind(details).bind(campaign).bind(email).execute(pool).await.unwrap();
+    // An address matching no single recipient stays a legacy attribution, as after migration.
+    let id = sqlx::query("INSERT INTO events(campaign_id,kind,time,metadata,participant_id) VALUES(?,?,datetime(?,'unixepoch'),?,(SELECT min(l.participant_id) FROM results r JOIN ruphish_participant_recipients l ON l.result_id=r.id WHERE r.campaign_id=? AND r.email=? HAVING count(*)=1))")
+        .bind(campaign).bind(match kind { "Email Sent"=>"email_sent", "Email Opened"=>"email_opened", "Clicked Link"=>"link_clicked", "Submitted Data"=>"form_submitted", "Email Reported"=>"email_reported", other=>other }).bind(time).bind(details).bind(campaign).bind(email).execute(pool).await.unwrap().last_insert_rowid();
+    sqlx::query("INSERT INTO ruphish_legacy_event_attributions(event_id,email) SELECT id,? FROM events WHERE id=? AND participant_id IS NULL AND ?<>''")
+        .bind(email)
+        .bind(id)
+        .bind(email)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 #[tokio::test]
 async fn acceptance_cohorts_deduplicate_include_all_creators_and_reject_untrusted_presence_values()

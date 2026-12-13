@@ -50,7 +50,10 @@ pub(super) async fn exercise(
         }
         let recorded = campaigns.get(actor, campaign.id).await.unwrap();
         if !enabled {
-            assert_eq!(recorded.results[0].status, campaign.results[0].status);
+            assert_eq!(
+                recorded.progress(now)[&recorded.results[0].id].status,
+                campaign.progress(now)[&campaign.results[0].id].status
+            );
             assert_eq!(recorded.events.len(), campaign.events.len());
         }
         assert_eq!(

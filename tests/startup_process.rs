@@ -46,6 +46,8 @@ mod reporting_process;
 mod resource_process;
 #[path = "resource_validation.rs"]
 mod resource_validation;
+#[path = "../crates/ruphish-adapters/tests/support/seeded_audience.rs"]
+mod seeded_audience;
 #[path = "server_database_process.rs"]
 mod server_database_process;
 #[path = "settings_process.rs"]
@@ -495,6 +497,33 @@ fn database(directory: &Path, sql: &str) -> Vec<sqlx::sqlite::SqliteRow> {
     })
 }
 
+/// Seeds audience rows as launch would leave them: after `sql` runs, each seeded
+/// recipient without a reporting participant receives one, and each without a delivery an
+/// accepted one. Recipient events are inserted afterwards with their participant.
+fn seed(directory: &Path, sql: &str) -> Vec<sqlx::sqlite::SqliteRow> {
+    let rows = database(directory, sql);
+    database(directory, seeded_audience::SQLITE);
+    rows
+}
+
+/// Inserts events addressed by email, as `rows` (a `VALUES` list or `SELECT`) of
+/// `campaign_id,email,time,kind,metadata`, after their audience is seeded. Each event belongs
+/// to the campaign's only participant with that address; any other keeps the address as a
+/// legacy attribution, as migration 2 leaves imported history.
+fn observe(directory: &Path, rows: &str) {
+    database(
+        directory,
+        &format!(
+            "CREATE TEMP TABLE observed(campaign_id,email,time,kind,metadata);
+            INSERT INTO observed {rows};
+            CREATE TEMP TABLE placed AS SELECT o.rowid+(SELECT coalesce(max(id),0) FROM events) AS id,o.*,(SELECT min(l.participant_id) FROM results r JOIN ruphish_participant_recipients l ON l.result_id=r.id WHERE r.campaign_id=o.campaign_id AND r.email=o.email HAVING count(*)=1) AS participant_id FROM observed o;
+            INSERT INTO events(id,campaign_id,time,kind,metadata,participant_id) SELECT id,campaign_id,time,kind,metadata,participant_id FROM placed ORDER BY id;
+            INSERT INTO ruphish_legacy_event_attributions(event_id,email) SELECT id,email FROM placed WHERE participant_id IS NULL AND email<>'';
+            DROP TABLE observed; DROP TABLE placed;"
+        ),
+    );
+}
+
 fn version(directory: &Path) -> i64 {
     use sqlx::Row;
     let current: i64 = database(
@@ -833,7 +862,7 @@ fn every_populated_goose_version_starts_in_place_with_a_verified_recoverable_sna
         // Preservation is an offline assertion. Background workers may write after
         // readiness; concurrent access is covered by the dedicated shared-DB tests.
         process.stop();
-        assert_eq!(version(directory.path()), 1, "{old}");
+        assert_eq!(version(directory.path()), 2, "{old}");
         let rows = database(
             directory.path(),
             "SELECT username,hash,api_key FROM users WHERE id=17",
@@ -1004,7 +1033,7 @@ fn migration_preserves_unowned_mailboxes_disabled_with_a_private_warning_and_rec
         let mut process = Process::start(directory.path(), "phish");
         process.ready();
         process.stop();
-        assert_eq!(version(directory.path()), 1);
+        assert_eq!(version(directory.path()), 2);
         assert_eq!(
             database(directory.path(), "SELECT count(*) FROM imap")[0].get::<i64, _>(0),
             0
@@ -1113,7 +1142,7 @@ fn migration_failures_roll_back_and_retain_a_snapshot_while_invalid_databases_ar
             let mut fixed = Process::start(directory.path(), "phish");
             fixed.ready();
             fixed.stop();
-            assert_eq!(version(directory.path()), 1);
+            assert_eq!(version(directory.path()), 2);
         }
     }
     let directory = workspace();

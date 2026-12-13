@@ -1,3 +1,4 @@
+mod forward;
 pub(crate) mod migrations;
 pub(crate) mod preflight;
 pub(crate) mod upgrade;

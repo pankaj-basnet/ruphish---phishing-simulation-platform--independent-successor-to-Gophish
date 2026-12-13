@@ -4,8 +4,33 @@ use crate::{auth::Identity, resources::Error};
 pub use ruphish_domain::{
     campaign::{CampaignStatus, DeliveryState},
     events::{Kind, RecordedKind},
-    reporting::Source,
+    reporting::{
+        CampaignId, Mode, Observations, ParticipantId, ParticipantReference, RecipientId, Source,
+    },
 };
+
+/// A campaign participant's stored identity, as the storage provider resolved it from the
+/// recipient association. An operation on a recipient resolves it once and uses it for every
+/// write, so it never addresses the participant through the audience row again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Participant {
+    campaign: CampaignId,
+    id: ParticipantId,
+}
+impl Participant {
+    /// The participant `id` of `campaign`, read from the recipient association.
+    pub const fn resolved(campaign: CampaignId, id: ParticipantId) -> Self {
+        Self { campaign, id }
+    }
+    /// Owning campaign.
+    pub const fn campaign(self) -> CampaignId {
+        self.campaign
+    }
+    /// Stored participant identity.
+    pub const fn id(self) -> ParticipantId {
+        self.id
+    }
+}
 
 /// One query owns filter semantics across tables, charts and exports.
 #[derive(Clone)]
@@ -110,16 +135,15 @@ pub struct Recipient {
     pub last_name: String,
     /// Original position from the campaign audience.
     pub position: String,
-    /// Stored legacy send date: scheduled, retry or accepted time, not inferred delivery.
-    pub send_date: Option<String>,
-    /// Stored result modification time, independent of the selected event window.
-    pub modified_date: Option<String>,
+    /// Delivery due time in UTC seconds: scheduled, next retry, or last outcome.
+    pub send_date: i64,
+    /// Latest recorded recipient event in UTC seconds, or the campaign creation time;
+    /// independent of the selected event window.
+    pub modified_date: Option<i64>,
     /// Current transport outcome, not inferred from engagement.
-    pub delivery: Option<DeliveryState>,
+    pub delivery: DeliveryState,
     /// Counts in the selected window: accepted, opened, clicked, submitted, reported.
     pub counts: [i64; 5],
-    /// Historical legacy reported state without observed evidence.
-    pub historical_reported: bool,
 }
 /// Time-bucketed observed event counts.
 pub struct Bucket {

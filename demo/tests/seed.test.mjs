@@ -299,25 +299,20 @@ test('the sole dataset seeds installed SQLite schema, survives reopen, and disab
           .map((r) => r.completed_date),
         ['2026-09-11T17:00:00.000Z', '2026-10-12T17:00:00.000Z', '', ''],
       );
-      assert.equal(
-        db.prepare('SELECT status FROM results WHERE id=20010').get().status,
-        'Clicked Link',
-        'later reopens do not downgrade progression',
-      );
-      assert.equal(
+      const observed = (kind) =>
         db
           .prepare(
-            "SELECT count(*) AS n FROM events WHERE recipient_id=20010 AND kind='email_opened'",
+            'SELECT count(*) AS n FROM events e JOIN ruphish_participant_recipients l ON l.participant_id=e.participant_id WHERE l.result_id=20010 AND e.kind=?',
           )
-          .get().n,
-        3,
-      );
+          .get(kind).n;
+      assert.ok(observed('link_clicked') > 0, 'later reopens keep the recorded progression');
+      assert.equal(observed('form_submitted'), 0);
+      assert.equal(observed('email_opened'), 3);
       const recipient = dataset(1793016000).campaigns[2].results[0];
-      const stored = db
-        .prepare('SELECT send_date,modified_date FROM results WHERE id=?')
-        .get(recipient.id);
-      assert.equal(stored.send_date, recipient.send_date);
-      assert.equal(stored.modified_date, recipient.modified_date);
+      assert.equal(
+        db.prepare('SELECT due FROM ruphish_delivery WHERE result_id=?').get(recipient.id).due,
+        recipient.due,
+      );
       assert.equal(count('groups'), 6);
       assert.equal(count('webhooks'), 3);
       assert.equal(

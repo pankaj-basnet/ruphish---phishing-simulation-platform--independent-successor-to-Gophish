@@ -4,6 +4,8 @@
     clippy::expect_used,
     reason = "Isolated functional fixtures and assertions"
 )]
+#[path = "support/seeded_audience.rs"]
+mod seeded_audience;
 mod support;
 use ruphish_application::{
     auth::Identity,
@@ -39,6 +41,14 @@ async fn fixture() -> (tempfile::TempDir, DatabaseFixture) {
         .unwrap();
     (directory, database)
 }
+/// Insert a raw fixture event and enqueue it as the provider event writer does.
+async fn publish(c: &mut sqlx::SqliteConnection, event: &'static str) {
+    sqlx::query(event).execute(&mut *c).await.unwrap();
+    sqlx::query("INSERT INTO ruphish_webhook_jobs(webhook_id,revision,event_id) SELECT w.id,s.revision,last_insert_rowid() FROM webhooks w JOIN ruphish_webhook_state s ON s.webhook_id=w.id WHERE w.is_active AND (SELECT webhooks_enabled FROM ruphish_settings WHERE id=1)")
+        .execute(c)
+        .await
+        .unwrap();
+}
 fn filter() -> Filter {
     Filter {
         limit: 50,
@@ -47,22 +57,31 @@ fn filter() -> Filter {
 }
 
 #[tokio::test]
-async fn recipient_exports_preserve_audience_fields_and_stored_dates_across_pages() {
+async fn recipient_exports_preserve_audience_fields_and_derive_dates_across_pages() {
     let (_directory, database) = fixture().await;
     let pool = database.inspection_pool();
-    let campaign: i64 = sqlx::query_scalar("SELECT id FROM campaigns ORDER BY id LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    for (id, email, first, last, position, sent, modified) in [
+    let (campaign, created): (i64, String) =
+        sqlx::query_as("SELECT id,created_date FROM campaigns ORDER BY id LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let created = ruphish_application::datetime::utc_seconds(
+        ruphish_application::datetime::parse_stored(&created)
+            .unwrap()
+            .as_second(),
+    )
+    .unwrap();
+    // Deliveries as migration 2 records imported work: a valid send date becomes the due
+    // time, and a missing or invalid one Go zero time.
+    for (id, email, first, last, position, delivery, due) in [
         (
             9001,
             "export-a@example.test",
             "Élise, \"E\"",
             "Müller",
             "=1+1",
-            Some("2026-10-19 14:00:00.123456789+02:00"),
-            Some("2026-10-20T01:00:00-03:00"),
+            "accepted",
+            1_792_411_200_i64,
         ),
         (
             9002,
@@ -70,8 +89,8 @@ async fn recipient_exports_preserve_audience_fields_and_stored_dates_across_page
             "",
             "",
             "",
-            Some("0001-01-01T00:00:00Z"),
-            None,
+            "cancelled",
+            -62_135_596_800,
         ),
         (
             9003,
@@ -79,15 +98,34 @@ async fn recipient_exports_preserve_audience_fields_and_stored_dates_across_page
             "",
             "",
             "Analyst",
-            None,
-            Some("invalid legacy date"),
+            "failed",
+            -62_135_596_800,
         ),
     ] {
-        sqlx::query("INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,position,send_date,modified_date,status,reported) VALUES(?,?,1,?,?,?,?,?,?,?,'Scheduled',0)")
+        sqlx::query("INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,position) VALUES(?,?,1,?,?,?,?,?)")
             .bind(id).bind(campaign).bind(format!("export-{id}")).bind(email)
-            .bind(first).bind(last).bind(position).bind(sent).bind(modified)
+            .bind(first).bind(last).bind(position)
             .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO ruphish_delivery(result_id,campaign_id,state,due) VALUES(?,?,?,?)",
+        )
+        .bind(id)
+        .bind(campaign)
+        .bind(delivery)
+        .bind(due)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
+    sqlx::raw_sql(seeded_audience::SQLITE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO events(campaign_id,participant_id,time,kind,metadata,source) SELECT ?,participant_id,'2026-10-20T01:00:00.123456789-03:00','email_opened','{}','public' FROM ruphish_participant_recipients WHERE result_id=9001")
+        .bind(campaign)
+        .execute(&pool)
+        .await
+        .unwrap();
     let selected = || Filter {
         recipients: vec![9001, 9002, 9003],
         limit: 1,
@@ -102,8 +140,9 @@ async fn recipient_exports_preserve_audience_fields_and_stored_dates_across_page
     assert_eq!(page.recipients.len(), 1);
     assert_eq!(page.recipients[0].id, 9002);
     assert_eq!(
-        page.recipients[0].delivery, None,
-        "no native queue record is not an ambiguous SMTP outcome"
+        page.recipients[0].delivery,
+        ruphish_domain::campaign::DeliveryState::Cancelled,
+        "unsent imported work without a queue record is cancelled, not an uncertain outcome"
     );
     let download = reports
         .export(caller(), campaign, selected(), "csv", "recipients")
@@ -121,32 +160,37 @@ async fn recipient_exports_preserve_audience_fields_and_stored_dates_across_page
         &rows[row][headers.iter().position(|name| name == column).unwrap()]
     };
     assert_eq!(cell(0, "Recipient ID"), "9001");
-    assert_eq!(cell(0, "Delivery"), "historical");
+    assert_eq!(cell(0, "Delivery"), "accepted");
     assert_eq!(cell(0, "First Name"), "Élise, \"E\"");
     assert_eq!(cell(0, "Last Name"), "Müller");
     assert_eq!(cell(0, "Position"), "'=1+1");
-    assert_eq!(cell(0, "Send Date (UTC)"), "2026-10-19T12:00:00.123456789Z");
-    assert_eq!(cell(0, "Modified Date (UTC)"), "2026-10-20T04:00:00Z");
+    assert_eq!(cell(0, "Send Date (UTC)"), "2026-10-19T12:00:00Z");
+    assert_eq!(
+        cell(0, "Modified Date (UTC)"),
+        "2026-10-20T04:00:00Z",
+        "the latest recipient event is the modification time, in whole UTC seconds"
+    );
     assert_eq!(
         cell(0, "Accepted events"),
         "0",
-        "a stored send date is not delivery evidence"
+        "an imported acceptance is not an acceptance event"
     );
-    for column in [
-        "First Name",
-        "Last Name",
-        "Position",
-        "Send Date (UTC)",
-        "Modified Date (UTC)",
-    ] {
+    for column in ["First Name", "Last Name", "Position", "Send Date (UTC)"] {
         assert_eq!(cell(1, column), "");
     }
-    assert_eq!(cell(2, "Send Date (UTC)"), "");
+    assert_eq!(cell(2, "Delivery"), "failed");
     assert_eq!(
-        cell(2, "Modified Date (UTC)"),
+        cell(2, "Send Date (UTC)"),
         "",
         "invalid historical dates are not fabricated"
     );
+    for row in [1, 2] {
+        assert_eq!(
+            cell(row, "Modified Date (UTC)"),
+            created,
+            "a recipient without events was last changed at campaign creation"
+        );
+    }
     let excel = reports
         .export(caller(), campaign, selected(), "xlsx", "recipients")
         .await
@@ -159,12 +203,12 @@ async fn recipient_exports_preserve_audience_fields_and_stored_dates_across_page
     )
     .unwrap();
     for (address, expected) in [
-        ("K2", "Élise, \"E\""),
-        ("L2", "Müller"),
-        ("M2", "=1+1"),
-        ("N2", "2026-10-19T12:00:00.123456789Z"),
-        ("O2", "2026-10-20T04:00:00Z"),
-        ("M4", "Analyst"),
+        ("J2", "Élise, \"E\""),
+        ("K2", "Müller"),
+        ("L2", "=1+1"),
+        ("M2", "2026-10-19T12:00:00Z"),
+        ("N2", "2026-10-20T04:00:00Z"),
+        ("L4", "Analyst"),
     ] {
         let cell = sheet
             .split(&format!("r=\"{address}\" "))
@@ -259,8 +303,8 @@ async fn observations_filters_and_exports_preserve_evidence_without_credentials_
         ("email_reported", "2026-10-19T12:02:00Z"),
         ("email_reported", "2026-10-19T12:02:00Z"),
     ] {
-        sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) VALUES(?,?,?,?,?,?)")
-            .bind(campaign).bind(&email).bind(time).bind(kind)
+        sqlx::query("INSERT INTO events(campaign_id,time,kind,metadata,participant_id) SELECT ?,?,?,?,participant_id FROM ruphish_participant_recipients WHERE result_id=?")
+            .bind(campaign).bind(time).bind(kind)
             .bind(r#"{"password_present":true,"payload":{"password":"PRIVATE-CANARY"},"ip":"192.0.2.42"}"#).bind(id)
             .execute(&pool).await.unwrap();
     }
@@ -378,8 +422,18 @@ async fn observations_filters_and_exports_preserve_evidence_without_credentials_
         formula_text_found,
         "Excel retains the literal recipient name"
     );
-    sqlx::query("INSERT INTO results(campaign_id,user_id,r_id,email,reported,status) VALUES(?,1,'duplicate-legacy',?,0,'Email Sent')")
-        .bind(campaign).bind(&email).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO results(campaign_id,user_id,r_id,email) VALUES(?,1,'duplicate-legacy',?)",
+    )
+    .bind(campaign)
+    .bind(&email)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(seeded_audience::SQLITE)
+        .execute(&pool)
+        .await
+        .unwrap();
     let ambiguous = reports
         .analysis(caller(), campaign, filter())
         .await
@@ -454,14 +508,14 @@ async fn committed_events_retry_after_receiver_failure_and_rollback_never_sends(
         .await
         .unwrap();
     let mut transaction = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES(1,'','2026-10-19T12:00:00Z','email_reported','')").execute(&mut *transaction).await.unwrap();
+    publish(&mut transaction, "INSERT INTO events(campaign_id,time,kind,metadata) VALUES(1,'2026-10-19T12:00:00Z','email_reported','')").await;
     transaction.rollback().await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ruphish_webhook_jobs")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(count, 0);
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES(1,'recipient@example.test','2026-10-19T12:00:00Z','email_reported','{\"password\":\"CANARY\"}')").execute(&pool).await.unwrap();
+    publish(&mut pool.acquire().await.unwrap(), "INSERT INTO events(campaign_id,time,kind,metadata) VALUES(1,'2026-10-19T12:00:00Z','email_reported','{\"password\":\"CANARY\"}')").await;
     integrations.tick().await.unwrap();
     let first = requests.recv().await.unwrap();
     assert!(!String::from_utf8_lossy(&first).contains("CANARY"));
@@ -632,12 +686,12 @@ async fn legacy_mailbox_and_location_migration_is_recoverable_and_idempotent() {
     assert_eq!(imported.modified_date, "2025-01-02T03:04:05.123456789Z");
     assert_eq!(imported.last_login, "2025-01-03T04:05:06Z");
     let locations: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM results WHERE ip!='' OR latitude!=0 OR longitude!=0",
+        "SELECT count(*) FROM pragma_table_info('results') WHERE name IN ('ip','latitude','longitude')",
     )
     .fetch_one(&db.inspection_pool())
     .await
     .unwrap();
-    assert_eq!(locations, 0);
+    assert_eq!(locations, 0, "imported locations are not retained");
     let old: i64 = sqlx::query_scalar("SELECT count(*) FROM imap")
         .fetch_one(&db.inspection_pool())
         .await
@@ -725,8 +779,7 @@ async fn webhook_cancellation(global: bool) {
         )
         .await
         .unwrap();
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES(1,'recipient@example.test','2026-10-19T12:00:00Z','email_reported','{\"password\":\"MUST-NOT-SEND\"}')")
-        .execute(&database.inspection_pool()).await.unwrap();
+    publish(&mut database.inspection_pool().acquire().await.unwrap(), "INSERT INTO events(campaign_id,time,kind,metadata) VALUES(1,'2026-10-19T12:00:00Z','email_reported','{\"password\":\"MUST-NOT-SEND\"}')").await;
     let worker = integrations.clone();
     let operation = tokio::spawn(async move { worker.deliver_webhooks().await });
     let request = ready.await.unwrap();
@@ -911,7 +964,7 @@ async fn disabled_webhooks_cancel_backlog_and_reenable_only_delivers_new_events(
         )
         .await
         .unwrap();
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES(1,'','2026-10-24T12:00:00Z','email_reported','')").execute(&pool).await.unwrap();
+    publish(&mut pool.acquire().await.unwrap(), "INSERT INTO events(campaign_id,time,kind,metadata) VALUES(1,'2026-10-24T12:00:00Z','email_reported','')").await;
     let settings = database.settings();
     let before = settings.get(caller()).await.unwrap();
     let mut policy = before.policy;
@@ -930,7 +983,7 @@ async fn disabled_webhooks_cancel_backlog_and_reenable_only_delivers_new_events(
         .unwrap(),
         "cancelled"
     );
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES(1,'','2026-10-24T12:01:00Z','email_reported','')").execute(&pool).await.unwrap();
+    publish(&mut pool.acquire().await.unwrap(), "INSERT INTO events(campaign_id,time,kind,metadata) VALUES(1,'2026-10-24T12:01:00Z','email_reported','')").await;
     policy.webhooks_enabled = true;
     settings
         .save(caller(), off.revision, policy, 101)
@@ -983,7 +1036,7 @@ async fn disabled_webhooks_cancel_backlog_and_reenable_only_delivers_new_events(
             .await
             .unwrap();
     });
-    sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata) VALUES(1,'','2026-10-24T12:02:00Z','email_reported','')").execute(&pool).await.unwrap();
+    publish(&mut pool.acquire().await.unwrap(), "INSERT INTO events(campaign_id,time,kind,metadata) VALUES(1,'2026-10-24T12:02:00Z','email_reported','')").await;
     database.integrations().deliver_webhooks().await.unwrap();
     receiver.await.unwrap();
     let history = database

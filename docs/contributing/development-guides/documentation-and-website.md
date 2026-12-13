@@ -15,10 +15,11 @@ Documentation source lives in `docs/`. The Astro website imports it into Starlig
 | Work with resources, campaigns, and results | `user-guide/` |
 | Manage a team or host and maintain an installation | `administration/` |
 | Integrate through HTTP endpoints | `api/` |
-| Move from Gophish | `migration/` |
+| Move from Gophish | `migration/from-gophish/` |
+| Review what a release changes for an existing installation | `migration/releases/` |
 | Build, change, and test the project | `contributing/` |
 
-The root `CONTRIBUTING.md` owns contribution and review expectations. README introduces the product. Installation upgrades belong in hosting and maintenance; database conversion and API differences from Gophish belong in migration. Give detailed facts one home and link to them from other journeys.
+The root `CONTRIBUTING.md` owns contribution and review expectations. README introduces the product. The installation upgrade procedure belongs in hosting and maintenance. Each release's upgrade page in `migration/releases/` lists what that release changes for an existing installation and links to that procedure. Give detailed facts one home and link to them from other journeys.
 
 ## Write for a concrete task
 

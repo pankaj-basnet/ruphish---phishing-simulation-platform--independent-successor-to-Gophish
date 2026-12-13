@@ -14,6 +14,60 @@ async fn open(path: &Path) -> Result<SqliteConnection, sqlx::Error> {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path)).await
 }
 
+/// Every converted or upgraded audience row is an identified participant, and every
+/// attributed observation references it; unattributed history stays unattributed.
+/// Returns the number of audience rows.
+#[allow(clippy::unwrap_used)] // A failed inspection query must fail the upgrade test.
+async fn assert_participants(c: &mut SqliteConnection) -> i64 {
+    for (guarantee, violations) in [
+        (
+            "each audience row has one participant in its campaign",
+            "SELECT count(*) FROM results r WHERE r.campaign_id IS NOT NULL AND (SELECT count(*) FROM ruphish_participant_recipients l JOIN ruphish_participants p ON p.id=l.participant_id WHERE l.result_id=r.id AND p.campaign_id=r.campaign_id)<>1",
+        ),
+        (
+            "each participant has one audience row",
+            "SELECT count(*) FROM ruphish_participants p WHERE (SELECT count(*) FROM ruphish_participant_recipients l WHERE l.participant_id=p.id)<>1",
+        ),
+        (
+            "attributed events reference a participant of their campaign",
+            "SELECT count(*) FROM events e WHERE e.participant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ruphish_participants p WHERE p.id=e.participant_id AND p.campaign_id=e.campaign_id)",
+        ),
+        (
+            "an event keeps a legacy address only without a participant",
+            "SELECT count(*) FROM ruphish_legacy_event_attributions a JOIN events e ON e.id=a.event_id WHERE e.participant_id IS NOT NULL",
+        ),
+        (
+            "existing campaigns stay identified",
+            "SELECT count(*) FROM ruphish_campaign_policy WHERE reporting_mode<>'identified'",
+        ),
+    ] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(violations)
+                .fetch_one(&mut *c)
+                .await
+                .unwrap(),
+            0,
+            "{guarantee}"
+        );
+    }
+    let references: Vec<String> = sqlx::query_scalar("SELECT reference FROM ruphish_participants")
+        .fetch_all(&mut *c)
+        .await
+        .unwrap();
+    let distinct: std::collections::HashSet<_> = references.iter().collect();
+    assert_eq!(distinct.len(), references.len(), "references are distinct");
+    assert!(
+        references
+            .iter()
+            .all(|r| ruphish_domain::reporting::ParticipantReference::parse(r).is_some()),
+        "backfilled references are canonical random values, never derived row keys"
+    );
+    sqlx::query_scalar("SELECT count(*) FROM results WHERE campaign_id IS NOT NULL")
+        .fetch_one(c)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn legacy_webhooks_preserve_unknown_creator_without_requiring_an_administrator() {
     let directory = tempfile::tempdir().unwrap();
@@ -60,6 +114,7 @@ async fn legacy_webhooks_preserve_unknown_creator_without_requiring_an_administr
 
 #[tokio::test]
 async fn all_populated_goose_versions_upgrade_without_losing_records_or_the_source() {
+    let mut converted_recipients = 0;
     let versions: Vec<i64> = serde_json::from_str(
         &fs::read_to_string(fixtures().join("compatibility/versions.json")).unwrap(),
     )
@@ -187,10 +242,16 @@ async fn all_populated_goose_versions_upgrade_without_losing_records_or_the_sour
             .fetch_one(&mut connection)
             .await
             .unwrap(),
-            1
+            2
         );
+        // Conversion imports into the baseline; migration 2 then allocates participants.
+        converted_recipients += assert_participants(&mut connection).await;
         connection.close().await.unwrap();
     }
+    assert!(
+        converted_recipients > 0,
+        "the corpus contains campaign recipients"
+    );
 }
 
 #[tokio::test]
@@ -201,6 +262,7 @@ async fn latest_real_gophish_database_is_preserved_and_repeated_upgrades_are_ide
     let second = directory.path().join("second.db");
     migrations::upgrade_copy(&original, &first).await.unwrap();
     migrations::upgrade_copy(&first, &second).await.unwrap();
+    let mut previous = None;
     for path in [&original, &first, &second] {
         let mut connection = open(path).await.unwrap();
         let hash: String = sqlx::query_scalar("SELECT hash FROM users WHERE id=1")
@@ -226,8 +288,133 @@ async fn latest_real_gophish_database_is_preserved_and_repeated_upgrades_are_ide
             .unwrap(),
             if path == &original { 26 } else { 1 }
         );
+        if path != &original {
+            assert_participants(&mut connection).await;
+            let references: Vec<String> =
+                sqlx::query_scalar("SELECT reference FROM ruphish_participants ORDER BY id")
+                    .fetch_all(&mut connection)
+                    .await
+                    .unwrap();
+            // Upgrading an already-current copy preserves stored references.
+            assert_eq!(
+                &references,
+                previous.get_or_insert_with(|| references.clone())
+            );
+        }
         connection.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn released_baseline_upgrade_moves_the_outbox_and_allocates_identified_participants() {
+    use sqlx::migrate::{Migration, MigrationType, Migrator};
+    use std::borrow::Cow;
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("ruphish-0.1.0.db");
+    let output = directory.path().join("upgraded.db");
+    // The 0.1.0 history: the released baseline alone, recorded with its own checksum.
+    let released = Migrator {
+        migrations: Cow::Owned(vec![Migration::new(
+            1,
+            Cow::Borrowed("release baseline"),
+            MigrationType::Simple,
+            sqlx::SqlSafeStr::into_sql_str(include_str!("../migrations/sqlite/1_baseline.sql")),
+            false,
+        )]),
+        locking: false,
+        ..Migrator::DEFAULT
+    };
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&source)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    released
+        .run_direct(None, &mut connection, false)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO webhooks(id,name,url,secret,is_active) VALUES(71,'Receiver','https://receiver.example.test/hook','secret',1); INSERT INTO ruphish_webhook_state(webhook_id,revision,owner_id) VALUES(71,1,NULL); UPDATE ruphish_settings SET webhooks_enabled=1; INSERT INTO events(id,campaign_id,email,time,kind,metadata,source) VALUES(7,3,'ada@example.test','2026-01-01T00:00:00Z','email_opened','','public'); INSERT INTO campaigns(id,user_id,name,status) VALUES(3,1,'Released','In progress'),(4,1,'Other','Completed'); INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url) VALUES(3,''); INSERT INTO results(id,campaign_id,user_id,r_id,email,status) VALUES(30,3,1,'r30','grace@example.test','Email Sent'),(31,3,1,'r31','linus@example.test','Clicked Link'),(40,4,1,'r40','ada@example.test','Email Sent'); INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(8,3,30,'grace@example.test','2026-01-01T00:00:01Z','email_sent','','application'),(9,3,31,'linus@example.test','2026-01-01T00:00:02Z','link_clicked','','public'),(10,3,NULL,'','2026-01-01T00:00:00Z','campaign_created','','application'); INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(11,3,40,'old@example.test','2026-01-01T00:00:03Z','email_opened','','public'); INSERT INTO ruphish_event_receipts(result_id,request_id,event_id) VALUES(31,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',9),(40,'dddddddddddddddddddddddddddddddd',11);")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let triggers = "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='events'";
+    let jobs = "SELECT count(*) FROM ruphish_webhook_jobs WHERE webhook_id=71 AND event_id=7";
+    for (query, expected) in [(triggers, 2), (jobs, 1)] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(query)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    connection.close().await.unwrap();
+    let before = fs::read(&source).unwrap();
+
+    migrations::upgrade_copy(&source, &output).await.unwrap();
+    assert_eq!(fs::read(&source).unwrap(), before);
+    let mut connection = open(&output).await.unwrap();
+    for (query, expected) in [
+        (
+            "SELECT max(version) FROM _sqlx_migrations WHERE success=1",
+            2,
+        ),
+        (triggers, 0),
+        // The undelivered job enqueued under 0.1.0 is preserved.
+        (jobs, 1),
+        (
+            "SELECT count(*) FROM events WHERE id=7 AND source='public'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM events WHERE id IN (7,10,11) AND participant_id IS NULL",
+            3,
+        ),
+        (
+            "SELECT count(*) FROM events e JOIN ruphish_participant_recipients l ON l.participant_id=e.participant_id WHERE (e.id=8 AND l.result_id=30) OR (e.id=9 AND l.result_id=31)",
+            2,
+        ),
+        (
+            "SELECT count(*) FROM ruphish_campaign_policy WHERE campaign_id=3 AND reporting_mode='identified'",
+            1,
+        ),
+        // A submission receipt keeps deduplicating, now for the recipient's participant.
+        (
+            "SELECT count(*) FROM ruphish_participant_receipts r JOIN ruphish_participant_recipients l ON l.participant_id=r.participant_id WHERE l.result_id=31 AND r.request_id='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' AND r.event_id=9",
+            1,
+        ),
+        // A receipt whose event belongs to another campaign keeps deduplicating without that event.
+        (
+            "SELECT count(*) FROM ruphish_participant_receipts r JOIN ruphish_participant_recipients l ON l.participant_id=r.participant_id WHERE l.result_id=40 AND r.request_id='dddddddddddddddddddddddddddddddd' AND r.event_id IS NULL",
+            1,
+        ),
+        ("SELECT count(*) FROM ruphish_participant_receipts", 2),
+        // Event 7's address matches no recipient of its campaign, and event 11's recipient belongs to
+        // another campaign, so only they keep their stored address as an attribution.
+        ("SELECT count(*) FROM ruphish_legacy_event_attributions", 2),
+        (
+            "SELECT count(*) FROM ruphish_legacy_event_attributions WHERE (event_id=7 AND email='ada@example.test') OR (event_id=11 AND email='old@example.test')",
+            2,
+        ),
+        // Readers resolve every identity through the view: link, attribution or none.
+        (
+            "SELECT count(*) FROM event_history WHERE (id=7 AND email='ada@example.test' AND recipient_id IS NULL) OR (id=8 AND email='grace@example.test' AND recipient_id=30) OR (id=9 AND email='linus@example.test' AND recipient_id=31) OR (id=10 AND email='' AND recipient_id IS NULL) OR (id=11 AND email='old@example.test' AND recipient_id IS NULL)",
+            5,
+        ),
+    ] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(query)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap(),
+            expected,
+            "{query}"
+        );
+    }
+    assert_eq!(assert_participants(&mut connection).await, 3);
+    connection.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -428,25 +615,19 @@ async fn historical_status_precedence_dates_and_default_roles_are_preserved() {
         .await
         .unwrap();
     let mut raw = open(&destination).await.unwrap();
-    let results: Vec<(i64, String, Option<String>)> =
-        sqlx::query_as("SELECT id,status,modified_date FROM results ORDER BY id")
+    // A pre-2017 success is sent when the recipient's history records engagement; without
+    // such history it records no recognized outcome and leaves cancelled work.
+    let deliveries: Vec<(i64, String)> =
+        sqlx::query_as("SELECT result_id,state FROM ruphish_delivery ORDER BY result_id")
             .fetch_all(&mut raw)
             .await
             .unwrap();
     assert_eq!(
-        results,
+        deliveries,
         [
-            (
-                59,
-                "Submitted Data".into(),
-                Some("2016-06-01 11:02:00+00:00".into())
-            ),
-            (
-                60,
-                "Clicked Link".into(),
-                Some("2016-06-01 11:03:00+00:00".into())
-            ),
-            (62, "Success".into(), None),
+            (59, "accepted".into()),
+            (60, "accepted".into()),
+            (62, "cancelled".into()),
         ]
     );
     assert_eq!(
@@ -713,10 +894,10 @@ async fn application_history_and_schema_drift_are_rejected_without_blessing_them
     for (index, mutation) in [
         "UPDATE _sqlx_migrations SET checksum=x'00'",
         "UPDATE _sqlx_migrations SET success=0",
-        "UPDATE _sqlx_migrations SET version=99",
+        "UPDATE _sqlx_migrations SET version=99 WHERE version=2",
         "DELETE FROM _sqlx_migrations",
         "DROP INDEX ruphish_campaign_domain",
-        "DROP TRIGGER ruphish_event_insert",
+        "CREATE TRIGGER ruphish_event_insert AFTER INSERT ON events BEGIN SELECT 1; END",
         "ALTER TABLE users ADD COLUMN unexpected TEXT",
     ]
     .iter()

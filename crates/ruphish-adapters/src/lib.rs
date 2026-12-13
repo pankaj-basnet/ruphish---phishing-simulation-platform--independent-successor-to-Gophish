@@ -13,7 +13,6 @@ pub mod fuzzing;
 pub mod imports;
 pub(crate) mod integrations;
 pub mod landing;
-mod observation_schema;
 pub mod outbound;
 mod participant_privacy;
 pub mod password_worker;

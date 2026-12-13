@@ -1,0 +1,11 @@
+{
+  "description": "Event corrections for one recipient without events, applied in order by the real repositories and by the demo. Times are milliseconds after the campaign launch; each step expects the recipient's modified date as whole seconds after the launch, or the campaign's creation. The send date is the delivery's due time throughout.",
+  "steps": [
+    { "name": "no events", "expect": "created" },
+    { "name": "an added open dates the recipient", "action": "add", "event": "open", "kind": "email_opened", "at_ms": 3600250, "expect": 3600 },
+    { "name": "a later click dates it in whole seconds", "action": "add", "event": "click", "kind": "link_clicked", "at_ms": 7200999, "expect": 7200 },
+    { "name": "moving the latest event earlier restores the open", "action": "edit", "event": "click", "kind": "link_clicked", "at_ms": 1800500, "expect": 3600 },
+    { "name": "deleting the latest event falls back to the earlier one", "action": "delete", "event": "open", "expect": 1800 },
+    { "name": "deleting the last event falls back to the campaign creation", "action": "delete", "event": "click", "expect": "created" }
+  ]
+}

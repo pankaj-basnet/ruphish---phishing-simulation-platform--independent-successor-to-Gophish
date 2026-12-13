@@ -214,7 +214,6 @@ impl Queue for Campaigns {
             stage,
             smtp_code,
             cooldown,
-            status,
         }) = crate::campaigns::preparation::delivery_update(
             &current,
             text(&row, "campaign_status")? == "Completed",
@@ -230,32 +229,16 @@ impl Queue for Campaigns {
         if cooldown {
             sqlx::query("INSERT INTO ruphish_profile_cooldown VALUES(?,?,?,?) AS incoming ON DUPLICATE KEY UPDATE until_time=GREATEST(ruphish_profile_cooldown.until_time,incoming.until_time),revision=incoming.revision,blocked=incoming.blocked").bind(row.try_get::<i64,_>("smtp_id").map_err(storage)?).bind(next).bind(text(&row,"profile_revision")?).bind(state == DeliveryState::Blocked).execute(&mut *tx).await.map_err(storage)?;
         }
-        sqlx::query("UPDATE results SET status=CASE WHEN status IN ('Email Opened','Clicked Link','Submitted Data') THEN status ELSE ? END,send_date=CASE WHEN ? IN ('accepted','retry') THEN ? ELSE send_date END,modified_date=? WHERE id=?").bind(status).bind(state.as_str()).bind(stamp(if state == DeliveryState::Retry {next} else {now})?).bind(stamp(now)?).bind(claim.result_id).execute(&mut *tx).await.map_err(storage)?;
-        let details = outcome
-            .as_ref()
-            .err()
-            .map(|e| serde_json::json!({"error":e.to_string(),"code":code}).to_string())
-            .unwrap_or_default();
-        let inserted = sqlx::query(
-            "INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) VALUES(?,?,?,?,?,?)",
+        let subject = crate::database::mysql::participants::subject(
+            &mut tx,
+            ruphish_domain::reporting::CampaignId::new(claim.campaign_id),
+            ruphish_domain::reporting::RecipientId::new(claim.result_id),
         )
-        .bind(claim.campaign_id)
-        .bind(&claim.message.recipient.email)
-        .bind(stamp(now)?)
-        .bind(if outcome.is_ok() {
-            "email_sent"
-        } else {
-            "email_error"
-        })
-        .bind(crate::participant_privacy::details(&details))
-        .bind(claim.result_id)
-        .execute(&mut *tx)
         .await
         .map_err(storage)?;
-        crate::database::mysql::events::publish(
+        events::record(
             &mut tx,
-            inserted.insert_id().map_err(storage)?,
-            "application",
+            &NewEvent::delivery(subject, &stamp(now)?, outcome.is_err().then_some(code)),
         )
         .await
         .map_err(storage)?;
@@ -293,18 +276,20 @@ async fn recover(pool: &MySqlPool, now: i64) -> Result<(), Error> {
             .execute(&mut *tx)
             .await
             .map_err(storage)?;
-        let recipients:Vec<(i64,String)>=sqlx::query_as("SELECT r.id,r.email FROM ruphish_delivery d JOIN results r ON r.id=d.result_id WHERE d.state='submitting' AND d.lease_until<=? AND d.campaign_id=?").bind(now).bind(campaign).fetch_all(&mut *tx).await.map_err(storage)?;
-        for (result_id, email) in recipients {
-            let inserted=sqlx::query("INSERT INTO events(campaign_id,email,time,kind,metadata,recipient_id) VALUES(?,?,?,'email_error','{\"code\":\"delivery_outcome_unknown\"}',?)").bind(campaign).bind(email).bind(stamp(now)?).bind(result_id).execute(&mut *tx).await.map_err(storage)?;
-            crate::database::mysql::events::publish(
+        let lost: Vec<i64> = sqlx::query_scalar("SELECT result_id FROM ruphish_delivery WHERE state='submitting' AND lease_until<=? AND campaign_id=? ORDER BY result_id").bind(now).bind(campaign).fetch_all(&mut *tx).await.map_err(storage)?;
+        let time = stamp(now)?;
+        for result in lost {
+            let subject = crate::database::mysql::participants::subject(
                 &mut tx,
-                inserted.insert_id().map_err(storage)?,
-                "application",
+                ruphish_domain::reporting::CampaignId::new(campaign),
+                ruphish_domain::reporting::RecipientId::new(result),
             )
             .await
             .map_err(storage)?;
+            events::record(&mut tx, &NewEvent::outcome_unknown(subject, &time))
+                .await
+                .map_err(storage)?;
         }
-        sqlx::query("UPDATE results SET status=CASE WHEN status IN ('Email Opened','Clicked Link','Submitted Data') THEN status ELSE 'Error' END,modified_date=? WHERE id IN (SELECT result_id FROM ruphish_delivery WHERE state='submitting' AND lease_until<=? AND campaign_id=?)").bind(stamp(now)?).bind(now).bind(campaign).execute(&mut *tx).await.map_err(storage)?;
         sqlx::query("UPDATE ruphish_delivery SET state='unknown',code='delivery_outcome_unknown' WHERE state='submitting' AND lease_until<=? AND campaign_id=?").bind(now).bind(campaign).execute(&mut *tx).await.map_err(storage)?;
         tx.commit()
             .await

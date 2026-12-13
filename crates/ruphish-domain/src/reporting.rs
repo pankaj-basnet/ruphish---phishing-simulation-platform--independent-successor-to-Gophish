@@ -126,6 +126,97 @@ pub enum EventSort {
     PasswordPresent,
 }
 
+/// How a campaign's reporting refers to its participants, fixed when the audience is created.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Reporting may resolve a participant to the recipient it was allocated for.
+    #[default]
+    Identified,
+    /// Reporting refers to participants only by their campaign-scoped reference.
+    Pseudonymous,
+}
+impl Mode {
+    /// Decode the stored identifier; invalid state is not silently defaulted.
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "identified" => Some(Self::Identified),
+            "pseudonymous" => Some(Self::Pseudonymous),
+            _ => None,
+        }
+    }
+    /// Stable storage identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Identified => "identified",
+            Self::Pseudonymous => "pseudonymous",
+        }
+    }
+}
+
+/// Distinct stored identities that reporting keeps apart, so the compiler rejects passing one
+/// where another is expected. Each wraps the storage key it was read from.
+macro_rules! identity {
+    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(i64);
+        impl $name {
+            /// Wrap a stored key of this identity.
+            pub const fn new(value: i64) -> Self {
+                Self(value)
+            }
+            /// The stored key, for binding.
+            pub const fn get(self) -> i64 {
+                self.0
+            }
+        }
+    )*};
+}
+identity! {
+    /// A campaign.
+    CampaignId;
+    /// A campaign recipient: the audience row that delivery and identified results address.
+    RecipientId;
+    /// A reporting participant, the only identity recipient events are stored with. A recipient
+    /// identity is never accepted in its place:
+    ///
+    /// ```compile_fail
+    /// use ruphish_domain::reporting::{ParticipantId, RecipientId};
+    /// fn record(_: ParticipantId) {}
+    /// record(RecipientId::new(1));
+    /// ```
+    ParticipantId;
+}
+
+/// Unpredictable, campaign-scoped participant identity: 32 lowercase hexadecimal characters.
+/// It is generated once and stored, never derived from recipient data or other tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ParticipantReference(String);
+impl ParticipantReference {
+    /// Encode freshly generated random bytes.
+    pub fn from_random(bytes: [u8; 16]) -> Self {
+        use std::fmt::Write;
+        let mut value = String::with_capacity(32);
+        for byte in bytes {
+            // Writing to a String cannot fail.
+            let _ = write!(value, "{byte:02x}");
+        }
+        Self(value)
+    }
+    /// Accept only the canonical stored form.
+    pub fn parse(value: &str) -> Option<Self> {
+        (value.len() == 32
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .then(|| Self(value.to_owned()))
+    }
+    /// Canonical stored form.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Recorded observation provenance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {

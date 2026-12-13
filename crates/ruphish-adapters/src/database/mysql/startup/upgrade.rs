@@ -92,12 +92,8 @@ pub(in crate::database::mysql) async fn copy(
                 continue;
             }
             names.push(format!("`{name}`"));
-            let value = if table == "events" && name == "metadata"
-                || table == "results" && name == "ip"
-            {
+            let value = if table == "events" && name == "metadata" {
                 "''".to_owned()
-            } else if table == "results" && matches!(name.as_str(), "latitude" | "longitude") {
-                "0".to_owned()
             } else if table == "events" && name == "kind" {
                 "CASE message WHEN 'Campaign Created' THEN 'campaign_created' WHEN 'Email Sent' THEN 'email_sent' WHEN 'Error Sending Email' THEN 'email_error' WHEN 'Email Opened' THEN 'email_opened' WHEN 'Clicked Link' THEN 'link_clicked' WHEN 'Submitted Data' THEN 'form_submitted' WHEN 'Email Reported' THEN 'email_reported' WHEN 'Delivery reconciled' THEN 'delivery_reconciled' ELSE message END".into()
             } else if table == "events" && name == "source" {
@@ -178,9 +174,6 @@ pub(in crate::database::mysql) async fn copy(
     }
     if version < 20170104231222 {
         statement(c, "UPDATE rp_stage_results r SET status=CASE WHEN EXISTS(SELECT 1 FROM rp_stage_events e WHERE e.campaign_id=r.campaign_id AND e.email=r.email AND e.kind='form_submitted') THEN 'Submitted Data' WHEN EXISTS(SELECT 1 FROM rp_stage_events e WHERE e.campaign_id=r.campaign_id AND e.email=r.email AND e.kind='link_clicked') THEN 'Clicked Link' ELSE status END WHERE status='Success'".into()).await?;
-    }
-    if version < 20180524203752 {
-        statement(c, "UPDATE rp_stage_results r SET modified_date=COALESCE((SELECT max(e.time) FROM rp_stage_events e WHERE e.campaign_id=r.campaign_id AND e.email=r.email),'0001-01-01T00:00:00Z')".into()).await?;
     }
     initialize_work(c).await?;
     import_domains(c).await?;

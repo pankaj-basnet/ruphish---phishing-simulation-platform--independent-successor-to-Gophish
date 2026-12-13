@@ -6,7 +6,8 @@
 mod support;
 use ruphish_application::{
     auth::Identity,
-    campaign::{Create, DeliveryFailure, FailureKind, Selection, Stage},
+    campaign::{Create, DeliveryFailure, DeliveryState, FailureKind, Selection, Stage},
+    datetime,
 };
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
@@ -612,7 +613,7 @@ async fn retries_use_failure_time_and_failed_outcome_commit_never_changes_queue_
     let (fixture, path) = fixture().await;
     let db = prepared_database(&path, &fixture).await;
     let store = db.campaigns();
-    store
+    let campaign = store
         .create(caller(), input(&fixture), 1_900_000_000)
         .await
         .unwrap();
@@ -649,6 +650,13 @@ async fn retries_use_failure_time_and_failed_outcome_commit_never_changes_queue_
         .await
         .unwrap();
     assert!((1_900_010_121..=1_900_010_133).contains(&due));
+    let read = store.get(caller(), campaign.id).await.unwrap();
+    let retrying = &read.progress(1_900_010_001)[&claim.result_id];
+    assert_eq!(
+        (retrying.status, retrying.send_date, retrying.modified_date),
+        ("Retrying", due, Some(1_900_010_001)),
+        "a retry is dated by its next attempt and changed by its failure"
+    );
     let events: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM event_history WHERE message='Error Sending Email'",
     )
@@ -684,11 +692,12 @@ async fn schedule_and_result_snapshots_cover_immediate_future_mixed_and_overlap_
         request.launch = launch;
         request.send_by = end;
         let campaign = store.create(caller(), request, now).await.unwrap();
+        let progress = campaign.progress(now);
         assert_eq!(
             campaign
                 .results
                 .iter()
-                .map(|r| r.status.as_str())
+                .map(|r| progress[&r.id].status)
                 .collect::<Vec<_>>(),
             expected
         );
@@ -696,24 +705,39 @@ async fn schedule_and_result_snapshots_cover_immediate_future_mixed_and_overlap_
         if launch.is_none() {
             assert_eq!(campaign.launch, campaign.created);
         }
+        let second = |stamp: &str| datetime::parse_stored(stamp).unwrap().as_second();
         for row in &campaign.results {
-            assert_eq!(row.modified_date, campaign.created);
+            assert_eq!(row.delivery, DeliveryState::Ready);
+            assert_eq!(
+                progress[&row.id].modified_date,
+                Some(second(&campaign.created))
+            );
         }
         if end.is_none() {
             assert!(
                 campaign
                     .results
                     .iter()
-                    .all(|r| r.send_date == campaign.launch)
+                    .all(|r| progress[&r.id].send_date == second(&campaign.launch))
             );
         }
+        // The same delivery reads as sending once it is due.
+        assert!(
+            campaign
+                .progress(now + 600)
+                .values()
+                .all(|p| p.status == "Sending")
+        );
         assert_eq!(campaign.results[0].recipient.first_name, "Alice");
         for row in &campaign.results {
             assert_eq!(row.rid.len(), 32);
             assert!(row.rid.bytes().all(|b| b.is_ascii_hexdigit()));
         }
         if end == Some(now + 600) {
-            assert_eq!(campaign.results[1].send_date, "2030-03-17T17:51:40Z");
+            assert_eq!(
+                datetime::utc_seconds(progress[&campaign.results[1].id].send_date).unwrap(),
+                "2030-03-17T17:51:40Z"
+            );
         }
         store
             .complete(caller(), campaign.id, now + 1)
@@ -733,20 +757,27 @@ async fn every_creation_write_boundary_rolls_back_the_whole_launch() {
     let (fixture, path) = fixture().await;
     let db = prepared_database(&path, &fixture).await;
     let store = db.campaigns();
-    for table in [
-        "campaigns",
-        "ruphish_campaign_policy",
-        "ruphish_campaign_groups",
-        "events",
-        "results",
-        "ruphish_delivery",
-        "ruphish_campaign_creation",
+    // A participant reference collision fails only the second allocation, after the first
+    // participant and its recipient association were written in the launch transaction.
+    let collision =
+        "WHEN EXISTS (SELECT 1 FROM ruphish_participants WHERE campaign_id=NEW.campaign_id)";
+    for (table, condition) in [
+        ("campaigns", ""),
+        ("ruphish_campaign_policy", ""),
+        ("ruphish_campaign_groups", ""),
+        ("events", ""),
+        ("results", ""),
+        ("ruphish_delivery", ""),
+        ("ruphish_participants", ""),
+        ("ruphish_participants", collision),
+        ("ruphish_participant_recipients", ""),
+        ("ruphish_campaign_creation", ""),
     ] {
         let before: i64 = sqlx::query_scalar("SELECT count(*) FROM campaigns")
             .fetch_one(&db.inspection_pool())
             .await
             .unwrap();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE TRIGGER reject_write BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'injected'); END;"))).execute(&db.inspection_pool()).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE TRIGGER reject_write BEFORE INSERT ON {table} {condition} BEGIN SELECT RAISE(ABORT,'UNIQUE constraint failed: {table}'); END;"))).execute(&db.inspection_pool()).await.unwrap();
         let mut request = input(&fixture);
         request.idempotency = Some(("atomic".into(), "digest".into()));
         assert!(
@@ -754,7 +785,7 @@ async fn every_creation_write_boundary_rolls_back_the_whole_launch() {
                 .create(caller(), request, 1_900_000_000)
                 .await
                 .is_err(),
-            "{table}"
+            "{table} {condition}"
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM campaigns")
@@ -769,6 +800,7 @@ async fn every_creation_write_boundary_rolls_back_the_whole_launch() {
             "events",
             "results",
             "ruphish_delivery",
+            "ruphish_participants",
         ] {
             let query = format!(
                 "SELECT count(*) FROM {child} WHERE campaign_id NOT IN (SELECT id FROM campaigns)"
@@ -779,9 +811,19 @@ async fn every_creation_write_boundary_rolls_back_the_whole_launch() {
                     .await
                     .unwrap(),
                 0,
-                "{table}: {child}"
+                "{table} {condition}: {child}"
             );
         }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM ruphish_participant_recipients WHERE participant_id NOT IN (SELECT id FROM ruphish_participants) OR result_id NOT IN (SELECT id FROM results)"
+            )
+            .fetch_one(&db.inspection_pool())
+            .await
+            .unwrap(),
+            0,
+            "{table} {condition}: no recipient association outlives its participant"
+        );
         // Creation receipts outlive deleted campaigns, so check this failed
         // operation directly rather than treating receipts as campaign children.
         assert_eq!(
@@ -793,13 +835,25 @@ async fn every_creation_write_boundary_rolls_back_the_whole_launch() {
             .await
             .unwrap(),
             0,
-            "{table}: failed launch must not retain a creation receipt"
+            "{table} {condition}: failed launch must not retain a creation receipt"
         );
         sqlx::raw_sql("DROP TRIGGER reject_write")
             .execute(&db.inspection_pool())
             .await
             .unwrap();
     }
+    // The collision case reached a second allocation: this audience has several recipients.
+    let launched = store
+        .create(caller(), input(&fixture), 1_900_000_000)
+        .await
+        .unwrap();
+    let participants: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ruphish_participants WHERE campaign_id=?")
+            .bind(launched.id)
+            .fetch_one(&db.inspection_pool())
+            .await
+            .unwrap();
+    assert!(participants >= 2, "{participants}");
     db.close().await;
 }
 #[tokio::test]
@@ -1010,7 +1064,12 @@ async fn ten_campaigns_keep_resources_and_credentials_isolated_under_bounded_fai
     assert_eq!(seen.len(), 20);
     for id in campaigns.keys() {
         let c = store.get(caller(), *id).await.unwrap();
-        assert!(c.results.iter().all(|r| r.status.as_str() == "Email Sent"));
+        let progress = c.progress(1_900_000_100);
+        assert!(
+            c.results
+                .iter()
+                .all(|r| progress[&r.id].status == "Email Sent")
+        );
         assert_eq!(
             c.events
                 .iter()
@@ -1021,7 +1080,9 @@ async fn ten_campaigns_keep_resources_and_credentials_isolated_under_bounded_fai
         for result in &c.results {
             assert!(c.events.iter().any(|e| e.message == "Email Sent"
                 && e.email == result.recipient.email
-                && e.time == result.send_date));
+                && datetime::parse_stored(&e.time).unwrap().as_second()
+                    == progress[&result.id].send_date
+                && progress[&result.id].modified_date == Some(progress[&result.id].send_date)));
         }
     }
     assert!(store.claim(1_900_000_100).await.unwrap().is_none());
@@ -1038,16 +1099,23 @@ async fn outcome_projection_preserves_engagement_and_deleted_campaigns_cannot_be
         .unwrap();
     let claim = store.claim(1_900_000_000).await.unwrap().unwrap();
     assert!(store.arm(&claim, 1_900_000_000).await.unwrap());
-    sqlx::query("UPDATE results SET status='Clicked Link' WHERE id=?")
+    // A click recorded before the acceptance is processed outranks the delivery outcome.
+    sqlx::query("INSERT INTO events(campaign_id,participant_id,time,kind,metadata,source) SELECT ?,participant_id,'2030-03-17T17:46:40Z','link_clicked','{}','public' FROM ruphish_participant_recipients WHERE result_id=?")
+        .bind(c.id)
         .bind(claim.result_id)
         .execute(&db.inspection_pool())
         .await
         .unwrap();
     store.finish(&claim, Ok(()), 1_900_000_001).await.unwrap();
+    let read = store.get(caller(), c.id).await.unwrap();
+    let clicked = read
+        .results
+        .iter()
+        .find(|r| r.id == claim.result_id)
+        .unwrap();
+    assert_eq!(clicked.delivery, DeliveryState::Accepted);
     assert_eq!(
-        store.get(caller(), c.id).await.unwrap().results[0]
-            .status
-            .as_str(),
+        read.progress(1_900_000_001)[&clicked.id].status,
         "Clicked Link"
     );
     let second = store.claim(1_900_000_002).await.unwrap().unwrap();

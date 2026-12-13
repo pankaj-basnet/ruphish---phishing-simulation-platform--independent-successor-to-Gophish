@@ -138,16 +138,17 @@ async fn launch(c: Context, Path(id): Path<i64>, body: Bytes) -> Result<Response
     let mut input = super::command(&c, request.campaign)?;
     // Draft identity itself owns idempotency; no independent key can bypass it.
     input.idempotency = None;
+    let now = now();
     let campaign = c
         .campaigns()
-        .launch_draft(caller.identity, id, request.revision, input, now())
+        .launch_draft(caller.identity, id, request.revision, input, now)
         .await
         .map_err(draft_error)?;
     let lookup = Lookup::from_identities(campaign.identities);
     let campaign = campaign.record;
     response(
         StatusCode::OK,
-        &super::encode_campaign(&campaign, &lookup)?,
+        &super::encode_campaign(&campaign, &lookup, now)?,
         None,
     )
 }

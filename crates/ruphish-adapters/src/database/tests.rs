@@ -219,7 +219,7 @@ fn rendering_releases_database_preserves_snapshot_and_fences_late_events() {
             drop(permits);
             let after: i64 = sqlx::query_scalar("SELECT count(*) FROM event_history").fetch_one(&inspection_pool).await.unwrap();
             assert_eq!(after, before + i64::from(matches!(scenario, "snapshot" | "expired")), "{scenario}");
-            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ruphish_event_receipts").fetch_one(&inspection_pool).await.unwrap(), 0);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ruphish_participant_receipts").fetch_one(&inspection_pool).await.unwrap(), 0);
             db.close().await;
         });
     }

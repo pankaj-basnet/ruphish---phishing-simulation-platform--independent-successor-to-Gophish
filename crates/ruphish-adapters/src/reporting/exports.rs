@@ -2,10 +2,11 @@
 use crate::resources::protect_formula;
 use ruphish_application::{reporting::*, resources::Error};
 
-fn date(value: Option<&str>) -> String {
+/// UTC seconds as a cell; Go zero time and unrepresentable values stay blank.
+fn date(seconds: Option<i64>) -> String {
     use ruphish_application::datetime;
-    value
-        .and_then(|value| datetime::parse_stored(value).ok())
+    seconds
+        .and_then(|seconds| datetime::from_seconds(seconds).ok())
         .filter(|value| *value != datetime::ZERO_TIMESTAMP)
         .map(datetime::utc)
         .unwrap_or_default()
@@ -23,7 +24,6 @@ fn recipients(a: &Analysis) -> Vec<Vec<String>> {
             "Click events",
             "Submission events",
             "Report events",
-            "Historical reported",
             "First Name",
             "Last Name",
             "Position",
@@ -39,9 +39,7 @@ fn recipients(a: &Analysis) -> Vec<Vec<String>> {
             r.id.to_string(),
             r.email.clone(),
             r.name.clone(),
-            r.delivery
-                .map_or("historical", |state| state.as_str())
-                .into(),
+            r.delivery.as_str().into(),
         ];
         v.extend(r.counts.iter().enumerate().map(|(i, count)| {
             if i == 1 && !a.track_opens {
@@ -50,13 +48,12 @@ fn recipients(a: &Analysis) -> Vec<Vec<String>> {
                 count.to_string()
             }
         }));
-        v.push(r.historical_reported.to_string());
         v.extend([
             r.first_name.clone(),
             r.last_name.clone(),
             r.position.clone(),
-            date(r.send_date.as_deref()),
-            date(r.modified_date.as_deref()),
+            date(Some(r.send_date)),
+            date(r.modified_date),
         ]);
         v
     }));

@@ -34,10 +34,6 @@ pub const INSPECTIONS: &[(&str, i64)] = &[
         1,
     ),
     (
-        "SELECT count(*) FROM results WHERE ip<>'' OR latitude<>0 OR longitude<>0",
-        0,
-    ),
-    (
         "SELECT count(*) FROM events WHERE metadata<>'' OR client IS NOT NULL OR source<>'legacy'",
         0,
     ),
@@ -270,24 +266,48 @@ pub async fn contract(db: &Database) {
         campaign.url,
         "https://training.example.test:8443/path?source=legacy"
     );
+    // Every imported recipient has a delivery: queued work from its mail log, and otherwise
+    // the outcome its stored status recorded. Status is then derived from that delivery and
+    // the recipient's events alone, so engagement without a recorded event (102, 103) reads
+    // as the accepted delivery, and in-flight legacy work (107) as an uncertain outcome.
+    use ruphish_application::campaign::DeliveryState;
+    let due = 1_893_456_000; // 2030-01-01T00:00:00Z, the queued mail logs' send date
+    let progress = campaign.progress(due);
     assert_eq!(
         campaign
             .results
             .iter()
-            .map(|r| (r.id, r.status.as_str()))
+            .map(|r| (r.id, r.delivery, progress[&r.id].status))
             .collect::<Vec<_>>(),
         [
-            (101, "Submitted Data"),
-            (102, "Email Opened"),
-            (103, "Clicked Link"),
-            (104, "Email Sent"),
-            (105, "Error"),
-            (106, "Sending"),
-            (107, "Retrying"),
+            (101, DeliveryState::Accepted, "Submitted Data"),
+            (102, DeliveryState::Accepted, "Email Sent"),
+            (103, DeliveryState::Accepted, "Email Sent"),
+            (104, DeliveryState::Accepted, "Email Sent"),
+            (105, DeliveryState::Failed, "Error"),
+            (106, DeliveryState::Ready, "Sending"),
+            (107, DeliveryState::Unknown, "Error"),
         ]
     );
+    assert_eq!(campaign.progress(due - 1)[&106].status, "Scheduled");
+    let sent = 1_583_020_800; // 2020-03-01T00:00:00Z
+    assert_eq!(
+        [101, 104, 105, 106].map(|id| progress[&id].send_date),
+        [
+            sent,
+            sent,
+            ruphish_application::datetime::ZERO_TIMESTAMP.as_second(),
+            due
+        ]
+    );
+    // Modification is the latest recipient event, or the campaign creation without one.
+    assert_eq!(
+        [101, 102, 105].map(|id| progress[&id].modified_date),
+        [Some(sent + 300), Some(1_582_979_696), Some(sent)]
+    );
     assert_eq!(campaign.results[0].recipient.position, "Historical role");
-    assert!(campaign.results[0].reported);
+    // Imported report state comes from the imported report event (207), not a stored flag.
+    assert!(progress[&101].evidence.reported);
     assert_eq!(
         campaign
             .events
@@ -312,7 +332,15 @@ pub async fn contract(db: &Database) {
             .iter()
             .all(|e| e.details.is_empty() && e.client.is_none())
     );
-    assert_eq!(campaign.progression(), [1, 1, 1, 1, 1]);
+    // An imported event whose address matched no recipient keeps it through its attribution.
+    assert_eq!(
+        campaign.events.iter().find(|e| e.id == 209).unwrap().email,
+        "missing@example.test"
+    );
+    assert_eq!(
+        ruphish_application::campaign::progression(&campaign.progress(0)),
+        [1, 1, 1, 1, 1]
+    );
     assert!(
         campaign.groups.is_empty(),
         "Gophish does not store campaign/group provenance"
@@ -335,6 +363,11 @@ pub async fn contract(db: &Database) {
             OWNER,
             53,
             vec![
+                (101, "accepted", 0, ""),
+                (102, "accepted", 0, ""),
+                (103, "accepted", 0, ""),
+                (104, "accepted", 0, ""),
+                (105, "failed", 0, ""),
                 (106, "ready", 0, ""),
                 (107, "unknown", 8, "legacy_delivery_outcome_unknown"),
             ],
@@ -366,7 +399,14 @@ pub async fn contract(db: &Database) {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert!(deliveries.items.iter().all(|d| d.due == 1_893_456_000));
+        // Queued work keeps its mail log's due time; imported outcomes keep the stored
+        // send date, or Go zero time without a valid one (105).
+        assert!(deliveries.items.iter().all(|d| d.due
+            == match d.id {
+                101..=104 => 1_583_020_800,
+                105 => ruphish_application::datetime::ZERO_TIMESTAMP.as_second(),
+                _ => 1_893_456_000,
+            }));
     }
     let mailboxes = db.integrations().mailboxes(OWNER).await.unwrap();
     assert_eq!(mailboxes.len(), 2);
@@ -430,7 +470,15 @@ pub async fn deleted_creator_contract(db: &Database) {
             .iter()
             .map(|d| (d.id, d.state.as_str()))
             .collect::<Vec<_>>(),
-        vec![(106, "ready"), (107, "unknown")]
+        vec![
+            (101, "accepted"),
+            (102, "accepted"),
+            (103, "accepted"),
+            (104, "accepted"),
+            (105, "failed"),
+            (106, "ready"),
+            (107, "unknown"),
+        ]
     );
     let mailboxes = db.integrations().mailboxes(OTHER).await.unwrap();
     let retained = mailboxes

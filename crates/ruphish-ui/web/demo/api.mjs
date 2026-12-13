@@ -168,11 +168,14 @@ export function analysis(campaign, query, now, paginate = true) {
       first_name: r.first_name,
       last_name: r.last_name,
       position: r.position,
-      send_date: r.send_date,
-      modified_date: r.modified_date,
-      delivery: r.state ?? null,
+      // Derived as in production: the delivery's due time, and the recipient's latest event
+      // whatever the selected window, or the campaign's creation without one.
+      send_date: r.due,
+      modified_date: r.events.length
+        ? Math.max(...r.events.map((e) => Math.floor(Date.parse(e.time) / 1000)))
+        : campaign.created,
+      delivery: r.state,
       counts: counts(eventMap.get(r.id) ?? []),
-      historical_reported: false,
     }));
   const rows = recipientOrder(unorderedRows, query);
   const sortedEvents = eventOrder(events, query);

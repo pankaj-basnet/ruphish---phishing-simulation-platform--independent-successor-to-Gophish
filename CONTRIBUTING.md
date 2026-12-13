@@ -28,7 +28,7 @@ Understand the changes you submit, explain their behavior, and verify the affect
 
 Use commit messages and pull request titles in the form `type(scope): imperative summary`, such as `docs(api): explain campaign launch retries`. Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, and `revert`; scope is optional. Keep the scope meaningful and the description about the final change. The required [PR title workflow](.github/workflows/pr-title.yml) checks titles on PRs to main, including title edits.
 
-Record user-visible changes in the **Unreleased** section of [CHANGELOG.md](CHANGELOG.md). Describe the outcome and any action users need to take; small editorial corrections do not need an entry.
+Record user-visible changes in the **Unreleased** section of [CHANGELOG.md](CHANGELOG.md) with one brief entry per pull request that names the outcome; small editorial corrections do not need an entry. When a change affects existing installations or API clients, describe it, the required action, and what to verify in the release's upgrade page under [docs/migration/releases/](docs/migration/releases/index.md).
 
 ## Work through review
 

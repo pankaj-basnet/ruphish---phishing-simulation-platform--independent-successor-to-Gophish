@@ -151,8 +151,6 @@ pub struct DeliveryUpdate {
     pub smtp_code: Option<u16>,
     /// Whether this outcome updates the profile circuit breaker.
     pub cooldown: bool,
-    /// Legacy recipient status unless a later interaction already exists.
-    pub status: &'static str,
 }
 /// Late failures cannot replace uncertainty; acceptance requires an armed delivery.
 pub fn delivery_update(
@@ -191,7 +189,11 @@ pub fn delivery_update(
                     code = e.diagnostic_code();
                     DeliveryState::Blocked
                 }
-                FailureKind::Retryable if completed => DeliveryState::Cancelled,
+                // A completed campaign retries nothing, so the attempt's failure is final.
+                FailureKind::Retryable if completed => {
+                    code = e.diagnostic_code();
+                    DeliveryState::Failed
+                }
                 FailureKind::Retryable => {
                     if let Some(delay) = retry_delay(retries, jitter) {
                         next = now.saturating_add(delay);
@@ -214,11 +216,6 @@ pub fn delivery_update(
                     Stage::Dns | Stage::Connect | Stage::Tls | Stage::Authentication
                 )
             }));
-    let status = match state {
-        DeliveryState::Accepted => "Email Sent",
-        DeliveryState::Retry => "Retrying",
-        _ => "Error",
-    };
     Some(DeliveryUpdate {
         state,
         next,
@@ -227,7 +224,6 @@ pub fn delivery_update(
         stage,
         smtp_code,
         cooldown,
-        status,
     })
 }
 
@@ -247,6 +243,44 @@ pub fn resolve_delivery(
         | (DeliveryState::Failed | DeliveryState::Blocked, "retry") => Ok(DeliveryState::Ready),
         _ => Err(ResolutionError),
     }
+}
+
+/// Gophish-compatible recipient status, derived only from the delivery authority and the
+/// recipient's recorded engagement; no stored copy exists. Engagement takes precedence, and
+/// unsent or cancelled work is scheduled until it is due.
+pub fn recipient_status(
+    delivery: DeliveryState,
+    due: i64,
+    now: i64,
+    evidence: &crate::reporting::Observations,
+) -> &'static str {
+    if evidence.submitted {
+        return "Submitted Data";
+    }
+    if evidence.clicked {
+        return "Clicked Link";
+    }
+    if evidence.opened {
+        return "Email Opened";
+    }
+    match delivery {
+        _ if delivery.is_problem() => "Error",
+        DeliveryState::Accepted => "Email Sent",
+        DeliveryState::Retry => "Retrying",
+        // Unsent, in-progress or cancelled work.
+        _ => {
+            if due > now {
+                "Scheduled"
+            } else {
+                "Sending"
+            }
+        }
+    }
+}
+/// Gophish-compatible recipient modification time in UTC seconds: its latest recorded event,
+/// or the campaign creation for a recipient without one.
+pub fn recipient_modified(latest_event: Option<i64>, campaign_created: Option<i64>) -> Option<i64> {
+    latest_event.or(campaign_created)
 }
 /// Required configuration projected from legacy names or stable resource identities.
 pub struct Fields<'a> {
