@@ -5,7 +5,7 @@ sidebar:
   order: 41
 ---
 
-Account endpoints return application accounts, including their API keys. List and create operations require system administration. Reading another account requires `modify_system`; reading your own account does not. Editing requires `modify_objects`, and editing another account additionally requires `modify_system`. Ordinary users cannot change their role, lock state, or password-setup requirement.
+Account endpoints return application accounts, including their API keys. List and create operations require system administration. Reading another account requires `modify_system`; reading your own account does not. Editing requires `modify_objects`, and editing another account additionally requires `modify_system`. Ordinary users cannot change their role, lock state, or password-setup requirement. The built-in `viewer` role holds neither `modify_objects` nor `modify_system`; a Viewer account can still read its own account record and change its own password, but cannot edit any account (including its own) or rotate its own API key.
 
 ## Request fields
 
@@ -17,7 +17,7 @@ Account endpoints return application accounts, including their API keys. List an
 | `password_change_required` | `boolean` | Require password setup. |
 | `account_locked` | `boolean` | Disable authentication. |
 
-This is a full replacement input. Omitted strings default to empty and omitted flags to false; send the intended current values. Creation requires a password. On update an empty password preserves the existing password. Administrators can reset another account’s password; this operation rejects replacing your own password. Built-in role slugs are `admin` and `user`. Passwords are 8–1,024 UTF-8 bytes.
+This is a full replacement input. Omitted strings default to empty and omitted flags to false; send the intended current values. Creation requires a password. On update an empty password preserves the existing password. Administrators can reset another account’s password; this operation rejects replacing your own password. Built-in role slugs are `admin`, `user`, and `viewer`. Passwords are 8–1,024 UTF-8 bytes.
 
 ## Response fields
 

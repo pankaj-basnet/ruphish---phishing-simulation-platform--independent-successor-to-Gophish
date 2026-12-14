@@ -85,7 +85,7 @@ fn tables(
 }
 
 /// Forward migrations in version order.
-pub(super) const FORWARD: [Forward; 1] = [REPORTING_PARTICIPANTS];
+pub(super) const FORWARD: [Forward; 2] = [REPORTING_PARTICIPANTS, ADD_VIEWER_ROLE];
 
 const REPORTING_PARTICIPANTS: Forward = Forward {
     version: 2,
@@ -223,4 +223,12 @@ LEFT JOIN ruphish_legacy_event_attributions a ON a.event_id = e.id"#,
             effect: Effect::Remove(&[Object::Table("ruphish_event_receipts")]),
         },
     ],
+};
+
+const ADD_VIEWER_ROLE: Forward = Forward {
+    version: 3,
+    description: "add viewer role",
+    schema: &[],
+    data: include_str!("../../../../migrations/mysql/3_add_viewer_role.sql"),
+    removal: &[],
 };

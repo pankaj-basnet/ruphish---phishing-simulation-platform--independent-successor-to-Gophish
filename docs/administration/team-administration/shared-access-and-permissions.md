@@ -9,14 +9,17 @@ One Ruphish installation is one shared workspace. Colleagues can work with the s
 
 ## Choose an account role
 
-New installations provide two roles:
+New installations provide three roles:
 
 | Role | What the account can do |
 | --- | --- |
+| **Viewer** | View shared resources, campaigns, recipients, results, and exports, and view integration configuration and history. Cannot create, edit, delete, import, preview, send test email, or change settings. |
 | **User** | Create and manage shared resources and campaigns, view results, and export data. Manage reporting mailboxes and webhooks when those features are enabled. |
 | **Administrator** | Everything a User can do, plus manage accounts, company settings, and the starter-template catalog. |
 
-Choose **User** for someone who runs campaigns. Choose **Administrator** for someone who also manages access or company-wide policies. There is no separate read-only role or team hierarchy in the account form.
+Choose **Viewer** for someone who needs visibility into campaigns and results without the ability to change anything — an auditor, a stakeholder, or a trainee. Choose **User** for someone who runs campaigns. Choose **Administrator** for someone who also manages access or company-wide policies.
+
+A Viewer account can still change its own password and personal display preferences. A Viewer account cannot rotate its own API key, since key rotation is treated as an object-modifying operation.
 
 On migrated or customized installations, existing role permissions can differ from these defaults. Ruphish checks the stored permissions: `view_objects` allows reading shared data, `modify_objects` allows changing it, and `modify_system` allows system administration. See the [accounts API](../../api/accounts-and-keys.md) for automation.
 

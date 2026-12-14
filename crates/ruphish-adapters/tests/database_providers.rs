@@ -546,6 +546,132 @@ async fn postgres_baseline_preserves_populated_history_and_retry_tombstones() {
     inspect.close().await.unwrap();
     postgres_cleanup(&mut admin, &config).await;
 }
+
+#[tokio::test]
+async fn sqlite_viewer_role_and_mapping_are_seeded_without_duplication() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("viewer-seed.db");
+    let db = database::open(Config::Sqlite { path: path.clone() }, Policy::default())
+        .await
+        .unwrap();
+    let mut inspect = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+    )
+    .await
+    .unwrap();
+
+    let roles: i64 = sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
+        .fetch_one(&mut inspect)
+        .await
+        .unwrap();
+    let mappings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM role_permissions rp \
+         JOIN roles r ON r.id = rp.role_id \
+         JOIN permissions p ON p.id = rp.permission_id \
+         WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
+    )
+    .fetch_one(&mut inspect)
+    .await
+    .unwrap();
+    assert_eq!((roles, mappings), (1, 1));
+
+    // A manually-repeated mapping insert proves role_permissions has no unique
+    // constraint on (role_id, permission_id) -- this is exactly why the
+    // migration's own WHERE NOT EXISTS guard, not a database constraint, is
+    // what keeps it idempotent.
+    sqlx::raw_sql(
+        "INSERT INTO role_permissions (role_id, permission_id) \
+         SELECT r.id, p.id FROM roles r JOIN permissions p ON p.slug = 'view_objects' \
+         WHERE r.slug = 'viewer'",
+    )
+    .execute(&mut inspect)
+    .await
+    .unwrap();
+    let duplicated: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM role_permissions rp \
+         JOIN roles r ON r.id = rp.role_id \
+         JOIN permissions p ON p.id = rp.permission_id \
+         WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
+    )
+    .fetch_one(&mut inspect)
+    .await
+    .unwrap();
+    assert_eq!(
+        duplicated, 2,
+        "role_permissions has no unique constraint -- the migration's WHERE NOT EXISTS \
+         guard is load-bearing, not redundant with a database-level constraint"
+    );
+
+    inspect.close().await.unwrap();
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "Requires canonical MySQL fixture and RUPHISH_MYSQL_TEST_PORT"]
+async fn mysql_viewer_role_and_mapping_are_seeded_without_duplication() {
+    let (mut inspect, config) = fixture().await;
+    let db = database::open(Config::MySql(config.clone()), Policy::default())
+        .await
+        .unwrap();
+
+    let (roles, mappings): (i64, i64) = (
+        sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
+            .fetch_one(&mut inspect)
+            .await
+            .unwrap(),
+        sqlx::query_scalar(
+            "SELECT count(*) FROM role_permissions rp \
+             JOIN roles r ON r.id = rp.role_id \
+             JOIN permissions p ON p.id = rp.permission_id \
+             WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
+        )
+        .fetch_one(&mut inspect)
+        .await
+        .unwrap(),
+    );
+    assert_eq!((roles, mappings), (1, 1));
+
+    db.close().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE `{}`",
+        config.database
+    )))
+    .execute(&mut inspect)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Requires canonical PostgreSQL fixture and RUPHISH_POSTGRES_TEST_PORT"]
+async fn postgres_viewer_role_and_mapping_are_seeded_without_duplication() {
+    let (mut admin, config) = postgres_fixture().await;
+    let db = database::open(Config::Postgres(config.clone()), Policy::default())
+        .await
+        .unwrap();
+    let mut inspect = postgres_inspect(&config).await;
+
+    let (roles, mappings): (i64, i64) = (
+        sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
+            .fetch_one(&mut inspect)
+            .await
+            .unwrap(),
+        sqlx::query_scalar(
+            "SELECT count(*) FROM role_permissions rp \
+             JOIN roles r ON r.id = rp.role_id \
+             JOIN permissions p ON p.id = rp.permission_id \
+             WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
+        )
+        .fetch_one(&mut inspect)
+        .await
+        .unwrap(),
+    );
+    assert_eq!((roles, mappings), (1, 1));
+
+    inspect.close().await.unwrap();
+    db.close().await;
+    postgres_cleanup(&mut admin, &config).await;
+}
+
 #[path = "support/postgres_proxy.rs"]
 mod postgres_proxy;
 #[path = "support/provider_regressions.rs"]

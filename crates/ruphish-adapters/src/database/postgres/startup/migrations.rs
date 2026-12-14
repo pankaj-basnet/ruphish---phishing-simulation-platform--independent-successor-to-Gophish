@@ -9,6 +9,8 @@ use std::borrow::Cow;
 const BASELINE: &str = include_str!("../../../../migrations/postgres/1_baseline.sql");
 const REPORTING_PARTICIPANTS: &str =
     include_str!("../../../../migrations/postgres/2_reporting_participants.sql");
+const ADD_VIEWER_ROLE: &str = include_str!("../../../../migrations/postgres/3_add_viewer_role.sql");
+
 fn migrator() -> Migrator {
     Migrator {
         migrations: Cow::Owned(vec![
@@ -24,6 +26,13 @@ fn migrator() -> Migrator {
                 Cow::Borrowed("reporting participants"),
                 MigrationType::Simple,
                 REPORTING_PARTICIPANTS.into_sql_str(),
+                false,
+            ),
+            Migration::new(
+                3,
+                Cow::Borrowed("add viewer role"),
+                MigrationType::Simple,
+                ADD_VIEWER_ROLE.into_sql_str(),
                 false,
             ),
         ]),
