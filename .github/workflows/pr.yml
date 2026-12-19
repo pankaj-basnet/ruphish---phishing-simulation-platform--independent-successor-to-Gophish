@@ -49,7 +49,7 @@ jobs:
     outputs:
       demo_changed: ${{ needs.demo-read.outputs.demo_changed || needs.demo-main.outputs.demo_changed }}
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26.8.1'
           package-manager-cache: false
@@ -68,7 +68,7 @@ jobs:
     timeout-minutes: 5
     cache-mode: none
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26.8.1'
           package-manager-cache: false
@@ -176,7 +176,7 @@ jobs:
               await github.rest.issues.createComment({ ...repo, issue_number, body });
             }
       # Deliberately no source checkout or Cargo/npm project build in this job.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26.8.1'
           package-manager-cache: false
