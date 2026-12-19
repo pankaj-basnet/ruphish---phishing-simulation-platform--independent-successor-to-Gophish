@@ -242,7 +242,7 @@ async fn all_populated_goose_versions_upgrade_without_losing_records_or_the_sour
             .fetch_one(&mut connection)
             .await
             .unwrap(),
-            2
+            3
         );
         // Conversion imports into the baseline; migration 2 then allocates participants.
         converted_recipients += assert_participants(&mut connection).await;
@@ -359,7 +359,7 @@ async fn released_baseline_upgrade_moves_the_outbox_and_allocates_identified_par
     for (query, expected) in [
         (
             "SELECT max(version) FROM _sqlx_migrations WHERE success=1",
-            2,
+            3,
         ),
         (triggers, 0),
         // The undelivered job enqueued under 0.1.0 is preserved.

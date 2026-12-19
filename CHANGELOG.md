@@ -7,8 +7,9 @@ Development previews have short notes on GitHub Releases. This changelog records
 ### Features
 
 - Enforce bounded JSON object requests (by [@srothgan](https://github.com/srothgan) in #149).
-- Add CSV downloads for saved recipient groups (by [@pankaj-basnet](https://github.com/pankaj-basnet) in #139).
+- Add CSV downloads for saved recipient groups (#112) (by [@pankaj-basnet](https://github.com/pankaj-basnet) in #139).
 - Record campaign results through campaign reporting participants and derive recipient status from delivery and events; see [Upgrade to 0.2.0](https://ruphish.com/docs/migration/releases/0-2-0/) before upgrading (by [@srothgan](https://github.com/srothgan) in #150).
+- Built-in `Viewer` role with read/export access (`view_objects`) and no modify or administration permissions. New and upgraded SQLite, MySQL, and PostgreSQL installations receive the role automatically and idempotently; custom roles and permission mappings are preserved. (#114) (by [@pankaj-basnet](https://github.com/pankaj-basnet) in #151).
 
 ### Dependencies
 

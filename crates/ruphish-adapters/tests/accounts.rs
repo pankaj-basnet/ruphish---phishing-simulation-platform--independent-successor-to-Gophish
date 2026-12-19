@@ -509,3 +509,262 @@ async fn preferences_survive_reopen_and_failed_writes_preserve_choices() {
     );
     reopened.close().await;
 }
+
+#[tokio::test]
+async fn viewer_role_and_its_mapping_are_seeded_by_migration_and_survive_reopening() {
+    async fn viewer_role_and_mapping_counts(pool: &sqlx::SqlitePool) -> (i64, i64) {
+        let roles: i64 = sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let mappings: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM role_permissions rp \
+             JOIN roles r ON r.id = rp.role_id \
+             JOIN permissions p ON p.id = rp.permission_id \
+             WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (roles, mappings)
+    }
+
+    // Fresh install: the baseline + reporting-participants + viewer migrations
+    // all run together, in order, the first time this file is opened.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fresh.db");
+    let db = DatabaseFixture::open(&path).await.unwrap();
+    assert_eq!(
+        viewer_role_and_mapping_counts(&db.inspection_pool()).await,
+        (1, 1)
+    );
+    db.close().await;
+
+    // Startup converts the Gophish fixture before applying the release migrations.
+    let upgrade_path = directory.path().join("upgrade.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/authentication/legacy-accounts.sqlite3"),
+        &upgrade_path,
+    )
+    .unwrap();
+    let upgraded = DatabaseFixture::open(&upgrade_path).await.unwrap();
+    assert_eq!(
+        viewer_role_and_mapping_counts(&upgraded.inspection_pool()).await,
+        (1, 1)
+    );
+    upgraded.close().await;
+
+    // Repeated open: sqlx's own migration tracking must recognize version 3
+    // as already applied and must not insert the role or its mapping again.
+    let reopened = DatabaseFixture::open(&upgrade_path).await.unwrap();
+    assert_eq!(
+        viewer_role_and_mapping_counts(&reopened.inspection_pool()).await,
+        (1, 1),
+        "reopening a second time must not duplicate the role or its mapping"
+    );
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn existing_admin_and_user_permission_mappings_are_unchanged_by_the_viewer_migration() {
+    async fn permission_slugs(pool: &sqlx::SqlitePool, role_slug: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT p.slug FROM permissions p \
+             JOIN role_permissions rp ON rp.permission_id = p.id \
+             JOIN roles r ON r.id = rp.role_id \
+             WHERE r.slug = ? ORDER BY p.slug",
+        )
+        .bind(role_slug)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("upgrade.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/authentication/legacy-accounts.sqlite3"),
+        &path,
+    )
+    .unwrap();
+
+    // Read admin/user mappings from the pre-migration file directly, before
+    // DatabaseFixture::open ever touches it, so this is a true "before".
+    let before_pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let admin_before = permission_slugs(&before_pool, "admin").await;
+    let user_before = permission_slugs(&before_pool, "user").await;
+    before_pool.close().await;
+
+    let upgraded = DatabaseFixture::open(&path).await.unwrap();
+    let pool = upgraded.inspection_pool();
+    assert_eq!(permission_slugs(&pool, "admin").await, admin_before);
+    assert_eq!(permission_slugs(&pool, "user").await, user_before);
+    upgraded.close().await;
+}
+
+#[tokio::test]
+async fn viewer_account_can_read_resources_but_not_create_them() {
+    use ruphish_application::resources::{Content, Input, Kind, Recipient};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("viewer-read-write.db");
+    let db = DatabaseFixture::open(&path).await.unwrap();
+    db.bootstrap(
+        Some("Administrator fixture password 42!".into()),
+        Some("admin-fixture-key".into()),
+    )
+    .await
+    .unwrap();
+
+    let repo = db.accounts();
+    let accounts =
+        ruphish_application::auth::Service::new(repo.clone(), Arc::new(PasswordWorker::default()));
+    let admin = repo.by_name("admin").await.unwrap();
+    let admin = accounts
+        .change_password(
+            admin.identity,
+            Some("Administrator fixture password 42!".into()),
+            "Administrator fixture password 43!".into(),
+            "Administrator fixture password 43!",
+        )
+        .await
+        .unwrap();
+    let viewer = accounts
+        .save(
+            admin.identity,
+            None,
+            Edit {
+                username: "read-only-colleague".into(),
+                password: "viewer-fixture-password".into(),
+                role: "viewer".into(),
+                password_change_required: false,
+                account_locked: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    let resources = ruphish_application::resources::Service::new(
+        db.resources(),
+        Arc::new(ruphish_adapters::resources::Validate),
+        Arc::new(ruphish_adapters::imports::Tools {
+            policy: Default::default(),
+        }),
+        db.content_work(),
+    );
+
+    // A real read: Viewer can list groups, same as any other authenticated role.
+    assert!(resources.list(viewer.identity, Kind::Group).await.is_ok());
+
+    // A real write: Viewer is refused -- same Forbidden classification any other
+    // permission-lacking caller would get. The content below must itself be
+    // valid so the failure is unambiguously an authorization failure,
+    // not a validation failure that happens to precede the authorization check.
+    let refused = resources
+        .save(
+            viewer.identity,
+            Input {
+                name: "Should never be created".into(),
+                content: Content::Group(vec![Recipient {
+                    email: "blocked@example.test".into(),
+                    first_name: "Blocked".into(),
+                    last_name: "Viewer".into(),
+                    position: "N/A".into(),
+                }]),
+            },
+            None,
+            None,
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(ruphish_application::resources::Error::Policy(
+            ruphish_application::auth::AccountError::Forbidden
+        ))
+    ));
+
+    db.close().await;
+}
+
+#[tokio::test]
+async fn downgrading_a_user_to_viewer_invalidates_sessions_issued_before_the_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("downgrade.db");
+    let db = DatabaseFixture::open(&path).await.unwrap();
+    db.bootstrap(
+        Some("Administrator fixture password 42!".into()),
+        Some("admin-fixture-key".into()),
+    )
+    .await
+    .unwrap();
+
+    let repo = db.accounts();
+    let accounts =
+        ruphish_application::auth::Service::new(repo.clone(), Arc::new(PasswordWorker::default()));
+    let admin = repo.by_name("admin").await.unwrap();
+    let admin = accounts
+        .change_password(
+            admin.identity,
+            Some("Administrator fixture password 42!".into()),
+            "Administrator fixture password 43!".into(),
+            "Administrator fixture password 43!",
+        )
+        .await
+        .unwrap();
+
+    // Start the colleague out as an ordinary User -- this is the "session
+    // issued before the change": Identity (id + epoch)
+    let ordinary = accounts
+        .save(
+            admin.identity,
+            None,
+            Edit {
+                username: "soon-to-be-read-only".into(),
+                password: "ordinary-fixture-password".into(),
+                role: "user".into(),
+                password_change_required: false,
+                account_locked: false,
+            },
+        )
+        .await
+        .unwrap();
+    let stale_session_identity = ordinary.identity;
+
+    // The administrator downgrades them to Viewer.
+    accounts
+        .save(
+            admin.identity,
+            Some(ordinary.identity.id),
+            Edit {
+                username: "soon-to-be-read-only".into(),
+                password: String::new(),
+                role: "viewer".into(),
+                password_change_required: false,
+                account_locked: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    let after_downgrade = repo.by_id(ordinary.identity.id).await.unwrap();
+    assert_eq!(after_downgrade.role.slug, "viewer");
+    assert!(
+        after_downgrade.identity.epoch > stale_session_identity.epoch,
+        "a role downgrade must bump the epoch, not leave it unchanged"
+    );
+
+    // The real revocation check: a session built from the pre-downgrade
+    // Identity must no longer authenticate
+    assert!(
+        after_downgrade
+            .authenticate(stale_session_identity)
+            .is_err(),
+        "a session captured before the downgrade must be rejected afterward"
+    );
+
+    db.close().await;
+}

@@ -9,16 +9,19 @@ One Ruphish installation is one shared workspace. Colleagues can work with the s
 
 ## Choose an account role
 
-New installations provide two roles:
+Choose a role based on what the person needs to do across the whole workspace.
 
 | Role | What the account can do |
 | --- | --- |
+| **Viewer** | Review shared resources, campaigns, recipient details, results, and integration settings and history. Download exports. |
 | **User** | Create and manage shared resources and campaigns, view results, and export data. Manage reporting mailboxes and webhooks when those features are enabled. |
 | **Administrator** | Everything a User can do, plus manage accounts, company settings, and the starter-template catalog. |
 
-Choose **User** for someone who runs campaigns. Choose **Administrator** for someone who also manages access or company-wide policies. There is no separate read-only role or team hierarchy in the account form.
+Choose **Viewer** for someone who needs to review or export results without changing shared work. Viewers cannot run campaigns, import data, generate previews, send test emails, or test connections. They can change their own password and display preferences, but cannot replace their API key.
 
-On migrated or customized installations, existing role permissions can differ from these defaults. Ruphish checks the stored permissions: `view_objects` allows reading shared data, `modify_objects` allows changing it, and `modify_system` allows system administration. See the [accounts API](../../api/accounts-and-keys.md) for automation.
+New installations and upgrades include Viewer. See [Manage accounts](manage-accounts.md) for account setup and the [accounts API](../../api/accounts-and-keys.md) for automation.
+
+On migrated or customized installations, existing role permissions can differ from these defaults. Ruphish checks the stored permissions. `view_objects` allows reading shared data, `modify_objects` allows changing it, and `modify_system` allows system administration.
 
 ## What is shared
 

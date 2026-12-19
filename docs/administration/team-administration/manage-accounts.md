@@ -11,7 +11,7 @@ Open **Administration → Users** to manage application accounts. You need an Ad
 
 1. Choose **Create user**.
 2. Enter a username and a temporary password.
-3. Choose **User** for campaign work or **Administrator** for account and company administration. See [Shared access and permissions](shared-access-and-permissions.md).
+3. Choose the [role](shared-access-and-permissions.md) that gives the person the access they need.
 4. Leave **Require password change** selected so the person chooses their own password on first sign-in. Leave **Lock account** clear when the account should be available immediately.
 5. Choose **Create user**. The account appears in the user list.
 6. Give the person the Ruphish website address, username, and temporary password through your organization's usual secure channel. Ruphish does not email an invitation for you.

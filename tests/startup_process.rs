@@ -862,7 +862,7 @@ fn every_populated_goose_version_starts_in_place_with_a_verified_recoverable_sna
         // Preservation is an offline assertion. Background workers may write after
         // readiness; concurrent access is covered by the dedicated shared-DB tests.
         process.stop();
-        assert_eq!(version(directory.path()), 2, "{old}");
+        assert_eq!(version(directory.path()), 3, "{old}");
         let rows = database(
             directory.path(),
             "SELECT username,hash,api_key FROM users WHERE id=17",
@@ -1033,7 +1033,7 @@ fn migration_preserves_unowned_mailboxes_disabled_with_a_private_warning_and_rec
         let mut process = Process::start(directory.path(), "phish");
         process.ready();
         process.stop();
-        assert_eq!(version(directory.path()), 2);
+        assert_eq!(version(directory.path()), 3);
         assert_eq!(
             database(directory.path(), "SELECT count(*) FROM imap")[0].get::<i64, _>(0),
             0
@@ -1142,7 +1142,7 @@ fn migration_failures_roll_back_and_retain_a_snapshot_while_invalid_databases_ar
             let mut fixed = Process::start(directory.path(), "phish");
             fixed.ready();
             fixed.stop();
-            assert_eq!(version(directory.path()), 2);
+            assert_eq!(version(directory.path()), 3);
         }
     }
     let directory = workspace();
