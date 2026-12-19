@@ -540,8 +540,7 @@ async fn viewer_role_and_its_mapping_are_seeded_by_migration_and_survive_reopeni
     );
     db.close().await;
 
-    // Upgraded install: a pre-Viewer legacy fixture only has migrations 1
-    // and 2 recorded; opening it must apply migration 3 and nothing else.
+    // Startup converts the Gophish fixture before applying the release migrations.
     let upgrade_path = directory.path().join("upgrade.db");
     std::fs::copy(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

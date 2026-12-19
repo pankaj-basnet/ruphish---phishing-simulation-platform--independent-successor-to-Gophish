@@ -40,7 +40,7 @@ These preferences follow your account across devices. Changing the display zone 
 
 **My account** lets you reveal or copy your API key. It acts with your account's permissions.
 
-Replace the key when it should no longer be used. The old key stops working immediately, so update any integrations that depend on it.
+Replace the key when it should no longer be used. The old key stops working immediately, so update any integrations that depend on it. If you have the built-in Viewer role, you cannot replace your own key. Contact an administrator if the key needs to be disabled.
 
 Keep the key out of shared screenshots and messages. For request examples, see [API authentication](../api/authentication.md).
 

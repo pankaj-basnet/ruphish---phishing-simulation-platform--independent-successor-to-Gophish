@@ -5,7 +5,9 @@ sidebar:
   order: 41
 ---
 
-Account endpoints return application accounts, including their API keys. List and create operations require system administration. Reading another account requires `modify_system`; reading your own account does not. Editing requires `modify_objects`, and editing another account additionally requires `modify_system`. Ordinary users cannot change their role, lock state, or password-setup requirement. The built-in `viewer` role holds neither `modify_objects` nor `modify_system`; a Viewer account can still read its own account record and change its own password, but cannot edit any account (including its own) or rotate its own API key.
+Account endpoints return application accounts, including their API keys. Listing accounts, creating an account, and reading another account require `modify_system`. Editing an account requires `modify_objects`. Editing another account also requires `modify_system`. Only administrators can change roles, lock accounts, or require a password change.
+
+To grant read-only access to shared work, set `"role": "viewer"` in the create or update request. The built-in Viewer role grants only `view_objects`. Viewers can read their own account with `GET /api/users/{id}`, but cannot update it with `PUT` or rotate their key with `POST /api/reset`. They can still change their [password and display preferences](../user-guide/your-account.md).
 
 ## Request fields
 
@@ -13,11 +15,11 @@ Account endpoints return application accounts, including their API keys. List an
 | --- | --- | --- |
 | `username` | `string` | Exact login name. |
 | `password` | `string` | New password, if provided. |
-| `role` | `string` | Role slug. |
+| `role` | `string` | Role slug. The [built-in roles](../administration/team-administration/shared-access-and-permissions.md) are `viewer`, `user`, and `admin`. |
 | `password_change_required` | `boolean` | Require password setup. |
 | `account_locked` | `boolean` | Disable authentication. |
 
-This is a full replacement input. Omitted strings default to empty and omitted flags to false; send the intended current values. Creation requires a password. On update an empty password preserves the existing password. Administrators can reset another account’s password; this operation rejects replacing your own password. Built-in role slugs are `admin`, `user`, and `viewer`. Passwords are 8–1,024 UTF-8 bytes.
+Send the full account configuration. Omitted strings default to empty and omitted flags to false. Passwords must be 8–1,024 UTF-8 bytes. Creation requires a password. On update, an empty password preserves the current password. Administrators can reset another account’s password. You cannot replace your own password through this endpoint.
 
 ## Response fields
 
@@ -146,7 +148,7 @@ Example response:
 
 ## PUT `/api/users/{id}`
 
-Replace account configuration while preserving its password.
+Replace the account configuration. To change only the role, send the current username and flags, the new role slug, and an empty password. A role change invalidates existing sessions.
 
 **Request:** auth::UserEdit. **Response:** `200 OK`, `auth::User` as `application/json`.
 

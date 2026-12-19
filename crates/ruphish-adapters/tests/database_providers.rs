@@ -547,128 +547,136 @@ async fn postgres_baseline_preserves_populated_history_and_retry_tombstones() {
     postgres_cleanup(&mut admin, &config).await;
 }
 
-#[tokio::test]
-async fn sqlite_viewer_role_and_mapping_are_seeded_without_duplication() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("viewer-seed.db");
-    let db = database::open(Config::Sqlite { path: path.clone() }, Policy::default())
-        .await
-        .unwrap();
-    let mut inspect = sqlx::SqliteConnection::connect_with(
-        &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
-    )
-    .await
-    .unwrap();
+// Record only the released 0.1.0 migration. Startup owns all subsequent upgrades.
+async fn released_baseline(connection: &mut impl sqlx::migrate::Migrate, sql: &'static str) {
+    use sqlx::migrate::{Migration, MigrationType, Migrator};
+    use std::borrow::Cow;
 
-    let roles: i64 = sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
-        .fetch_one(&mut inspect)
-        .await
-        .unwrap();
-    let mappings: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM role_permissions rp \
-         JOIN roles r ON r.id = rp.role_id \
-         JOIN permissions p ON p.id = rp.permission_id \
-         WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
-    )
-    .fetch_one(&mut inspect)
+    Migrator {
+        migrations: Cow::Owned(vec![Migration::new(
+            1,
+            Cow::Borrowed("release baseline"),
+            MigrationType::Simple,
+            sqlx::SqlSafeStr::into_sql_str(sql),
+            false,
+        )]),
+        locking: false,
+        ..Migrator::DEFAULT
+    }
+    .run_direct(None, connection, false)
     .await
     .unwrap();
-    assert_eq!((roles, mappings), (1, 1));
+}
 
-    // A manually-repeated mapping insert proves role_permissions has no unique
-    // constraint on (role_id, permission_id) -- this is exactly why the
-    // migration's own WHERE NOT EXISTS guard, not a database constraint, is
-    // what keeps it idempotent.
-    sqlx::raw_sql(
-        "INSERT INTO role_permissions (role_id, permission_id) \
-         SELECT r.id, p.id FROM roles r JOIN permissions p ON p.slug = 'view_objects' \
-         WHERE r.slug = 'viewer'",
-    )
-    .execute(&mut inspect)
-    .await
-    .unwrap();
-    let duplicated: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM role_permissions rp \
-         JOIN roles r ON r.id = rp.role_id \
-         JOIN permissions p ON p.id = rp.permission_id \
-         WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
-    )
-    .fetch_one(&mut inspect)
-    .await
-    .unwrap();
+async fn role_permissions(inspect: &mut Inspector, role_id: i64) -> Vec<String> {
+    inspect
+        .texts(&format!(
+            "SELECT p.slug FROM role_permissions rp
+             LEFT JOIN permissions p ON p.id = rp.permission_id
+             WHERE rp.role_id = {role_id} ORDER BY p.slug"
+        ))
+        .await
+}
+
+async fn assert_viewer(inspect: &mut Inspector) {
     assert_eq!(
-        duplicated, 2,
-        "role_permissions has no unique constraint -- the migration's WHERE NOT EXISTS \
-         guard is load-bearing, not redundant with a database-level constraint"
+        inspect
+            .scalar("SELECT count(*) FROM roles WHERE slug='viewer'")
+            .await,
+        1
     );
+    let viewer_id = inspect
+        .scalar("SELECT id FROM roles WHERE slug='viewer'")
+        .await;
+    assert_eq!(role_permissions(inspect, viewer_id).await, ["view_objects"]);
+}
 
-    inspect.close().await.unwrap();
-    db.close().await;
+async fn viewer_upgrade(inspect: &mut Inspector, config: impl Fn() -> Config) {
+    inspect.execute(
+        "INSERT INTO roles (slug,name,description) VALUES ('reviewer','Reviewer','Custom role');
+         INSERT INTO role_permissions (role_id,permission_id)
+         SELECT r.id,p.id FROM roles r CROSS JOIN permissions p
+         WHERE r.slug='reviewer' AND p.slug IN ('view_objects','modify_objects')"
+    ).await;
+    let reviewer_id = inspect
+        .scalar("SELECT id FROM roles WHERE slug='reviewer'")
+        .await;
+    for _ in 0..2 {
+        let db = database::open(config(), Policy::default()).await.unwrap();
+        assert_viewer(inspect).await;
+        assert_eq!(
+            inspect
+                .scalar(
+                    "SELECT id FROM roles WHERE slug='reviewer'
+                            AND name='Reviewer' AND description='Custom role'"
+                )
+                .await,
+            reviewer_id
+        );
+        assert_eq!(
+            role_permissions(inspect, reviewer_id).await,
+            ["modify_objects", "view_objects"]
+        );
+        db.close().await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_viewer_upgrade_preserves_custom_roles_on_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("viewer.db");
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    released_baseline(
+        &mut connection,
+        include_str!("../migrations/sqlite/1_baseline.sql"),
+    )
+    .await;
+    viewer_upgrade(&mut Inspector::Sqlite(connection), || Config::Sqlite {
+        path: path.clone(),
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore = "Requires canonical MySQL fixture and RUPHISH_MYSQL_TEST_PORT"]
-async fn mysql_viewer_role_and_mapping_are_seeded_without_duplication() {
-    let (mut inspect, config) = fixture().await;
-    let db = database::open(Config::MySql(config.clone()), Policy::default())
-        .await
-        .unwrap();
-
-    let (roles, mappings): (i64, i64) = (
-        sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
-            .fetch_one(&mut inspect)
-            .await
-            .unwrap(),
-        sqlx::query_scalar(
-            "SELECT count(*) FROM role_permissions rp \
-             JOIN roles r ON r.id = rp.role_id \
-             JOIN permissions p ON p.id = rp.permission_id \
-             WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
-        )
-        .fetch_one(&mut inspect)
-        .await
-        .unwrap(),
-    );
-    assert_eq!((roles, mappings), (1, 1));
-
-    db.close().await;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE `{}`",
-        config.database
-    )))
-    .execute(&mut inspect)
-    .await
-    .unwrap();
+async fn mysql_viewer_upgrade_preserves_custom_roles_on_reopen() {
+    let (mut connection, config) = fixture().await;
+    released_baseline(
+        &mut connection,
+        include_str!("../migrations/mysql/1_baseline.sql"),
+    )
+    .await;
+    let mut inspect = Inspector::Mysql(connection);
+    viewer_upgrade(&mut inspect, || Config::MySql(config.clone())).await;
+    inspect
+        .execute(&format!("DROP DATABASE `{}`", config.database))
+        .await;
 }
 
 #[tokio::test]
 #[ignore = "Requires canonical PostgreSQL fixture and RUPHISH_POSTGRES_TEST_PORT"]
-async fn postgres_viewer_role_and_mapping_are_seeded_without_duplication() {
+async fn postgres_viewer_upgrade_preserves_custom_roles_on_reopen() {
     let (mut admin, config) = postgres_fixture().await;
-    let db = database::open(Config::Postgres(config.clone()), Policy::default())
+    let mut connection = postgres_inspect(&config).await;
+    sqlx::raw_sql("CREATE SCHEMA ruphish")
+        .execute(&mut connection)
         .await
         .unwrap();
-    let mut inspect = postgres_inspect(&config).await;
-
-    let (roles, mappings): (i64, i64) = (
-        sqlx::query_scalar("SELECT count(*) FROM roles WHERE slug = 'viewer'")
-            .fetch_one(&mut inspect)
-            .await
-            .unwrap(),
-        sqlx::query_scalar(
-            "SELECT count(*) FROM role_permissions rp \
-             JOIN roles r ON r.id = rp.role_id \
-             JOIN permissions p ON p.id = rp.permission_id \
-             WHERE r.slug = 'viewer' AND p.slug = 'view_objects'",
-        )
-        .fetch_one(&mut inspect)
-        .await
-        .unwrap(),
-    );
-    assert_eq!((roles, mappings), (1, 1));
-
-    inspect.close().await.unwrap();
-    db.close().await;
+    released_baseline(
+        &mut connection,
+        include_str!("../migrations/postgres/1_baseline.sql"),
+    )
+    .await;
+    viewer_upgrade(&mut Inspector::Postgres(connection), || {
+        Config::Postgres(config.clone())
+    })
+    .await;
     postgres_cleanup(&mut admin, &config).await;
 }
 
@@ -779,6 +787,7 @@ async fn profile_credentials(
 }
 
 async fn workflows(db: &Database, inspect: &mut Inspector) {
+    assert_viewer(inspect).await;
     workflows_with_commit_fault(db, inspect, None).await;
 }
 
@@ -3140,24 +3149,12 @@ async fn mysql_rejects_schema_drift_dirty_history_and_unknown_versions_without_r
 #[tokio::test]
 #[ignore = "Requires canonical MySQL fixture and RUPHISH_MYSQL_TEST_PORT"]
 async fn mysql_interrupted_participant_migration_resumes_and_backfills_once() {
-    use sqlx::migrate::{Migration, MigrationType, Migrator};
-    use std::borrow::Cow;
     let (mut inspector, config) = fixture().await;
-    // A 0.1.0 database: the released baseline alone, recorded with its own checksum.
-    Migrator {
-        migrations: Cow::Owned(vec![Migration::new(
-            1,
-            Cow::Borrowed("release baseline"),
-            MigrationType::Simple,
-            sqlx::SqlSafeStr::into_sql_str(include_str!("../migrations/mysql/1_baseline.sql")),
-            false,
-        )]),
-        locking: false,
-        ..Migrator::DEFAULT
-    }
-    .run_direct(None, &mut inspector, false)
-    .await
-    .unwrap();
+    released_baseline(
+        &mut inspector,
+        include_str!("../migrations/mysql/1_baseline.sql"),
+    )
+    .await;
     sqlx::raw_sql("INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(1,'owner','owner-key',1,FALSE,FALSE); INSERT INTO ruphish_auth_state VALUES(1,0); INSERT INTO campaigns(id,user_id,name,status) VALUES(10,1,'Interrupted','In progress'),(20,1,'Other','Completed'); INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url) VALUES(10,''),(20,''); INSERT INTO results(id,campaign_id,user_id,r_id,email,status,send_date) VALUES(11,10,1,'r11','alice@example.test','Clicked Link','2026-01-01T00:00:00Z'),(12,10,1,'r12','bob@example.test','Error','2026-01-01T00:00:00Z'),(21,20,1,'r21','carol@example.test','Email Sent','2026-01-01T00:00:00Z'); INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(101,10,11,'alice@example.test','2026-06-01T00:00:00Z','link_clicked','{}','public'),(102,10,NULL,'ghost@example.test','2026-06-01T00:00:01Z','email_opened','','legacy'),(103,10,21,'old@example.test','2026-06-01T00:00:02Z','email_opened','','public'); INSERT INTO ruphish_event_receipts(result_id,request_id,event_id) VALUES(11,'cccccccccccccccccccccccccccccccc',NULL),(21,'dddddddddddddddddddddddddddddddd',103);")
         .execute(&mut inspector)
         .await
@@ -3385,29 +3382,17 @@ async fn mysql_legacy_queue_quarantines_ambiguity_and_retains_service_configurat
 #[tokio::test]
 #[ignore = "Requires canonical PostgreSQL fixture and RUPHISH_POSTGRES_TEST_PORT"]
 async fn postgres_participant_migration_backfills_campaign_scoped_identity() {
-    use sqlx::migrate::{Migration, MigrationType, Migrator};
-    use std::borrow::Cow;
     let (mut admin, config) = postgres_fixture().await;
     let mut inspector = postgres_inspect(&config).await;
-    // A 0.1.0 database: the released baseline alone, recorded with its own checksum.
     sqlx::raw_sql("CREATE SCHEMA ruphish")
         .execute(&mut inspector)
         .await
         .unwrap();
-    Migrator {
-        migrations: Cow::Owned(vec![Migration::new(
-            1,
-            Cow::Borrowed("release baseline"),
-            MigrationType::Simple,
-            sqlx::SqlSafeStr::into_sql_str(include_str!("../migrations/postgres/1_baseline.sql")),
-            false,
-        )]),
-        locking: false,
-        ..Migrator::DEFAULT
-    }
-    .run_direct(None, &mut inspector, false)
-    .await
-    .unwrap();
+    released_baseline(
+        &mut inspector,
+        include_str!("../migrations/postgres/1_baseline.sql"),
+    )
+    .await;
     sqlx::raw_sql("INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) VALUES(1,'owner','owner-key',1,FALSE,FALSE); INSERT INTO ruphish_auth_state VALUES(1,0); INSERT INTO campaigns(id,user_id,name,status) VALUES(10,1,'Released','In progress'),(20,1,'Other','Completed'); INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url) VALUES(10,''),(20,''); INSERT INTO results(id,campaign_id,user_id,r_id,email,status,send_date) VALUES(11,10,1,'r11','alice@example.test','Clicked Link','2026-01-01T00:00:00Z'),(21,20,1,'r21','carol@example.test','Email Sent','2026-01-01T00:00:00Z'); INSERT INTO events(id,campaign_id,recipient_id,email,time,kind,metadata,source) VALUES(101,10,11,'alice@example.test','2026-06-01T00:00:00Z','link_clicked','{}','public'),(102,10,NULL,'ghost@example.test','2026-06-01T00:00:01Z','email_opened','','legacy'),(103,10,21,'old@example.test','2026-06-01T00:00:02Z','email_opened','','public'); INSERT INTO ruphish_event_receipts(result_id,request_id,event_id) VALUES(11,'cccccccccccccccccccccccccccccccc',101),(21,'dddddddddddddddddddddddddddddddd',103);")
         .execute(&mut inspector)
         .await
