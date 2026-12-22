@@ -33,6 +33,12 @@ Recipient activity exports include repeat-event counts. Three clicks by one reci
 
 Exports contain current event values and omit deleted events. The source identifies where an event came from; the edited flag identifies a later change.
 
+## Pseudonymous campaigns
+
+Downloads of a [pseudonymous campaign](view-campaign-results.md#pseudonymous-campaigns) show each person's pseudonym and reference instead of their name, address, and position. Client categories are left out. Counts, delivery states, events, and times stay the same, and the reference identifies the same participant in every download of that campaign.
+
+Exact times and small groups can still allow someone to work out who a participant is, so share these files with the same care. You cannot create a pseudonymous campaign yet.
+
 ## Interpret dates and empty values
 
 Exported timestamps use UTC. Recipient send and modification dates describe stored recipient records independently of the selected event window.
@@ -47,6 +53,6 @@ An export sheet is limited to 100,000 rows, and the input snapshot is limited to
 
 CSV protects cells that could be interpreted as spreadsheet formulas; Excel writes text values as text. Keep that protection when opening files in a spreadsheet.
 
-Exports contain recipient identities and activity even though they exclude entered form values. Share them with people who should have access, and manage downloaded copies separately from campaign deletion.
+Exports of all current campaigns contain recipient identities and activity even though they exclude entered form values. Share them with people who should have access, and manage downloaded copies separately from campaign deletion.
 
 For exact column definitions and automated downloads, see the [export API](../../api/results-and-exports.md).

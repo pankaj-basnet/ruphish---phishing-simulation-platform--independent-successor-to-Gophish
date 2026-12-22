@@ -166,6 +166,8 @@ fn pseudonymous_campaigns_report_over_http_without_identity() {
             "/api/campaigns/95/context",
             "/api/campaigns/95/results",
             "/api/campaigns/95/results?search=participant-1",
+            "/api/campaigns/95/export?format=csv&scope=recipients",
+            "/api/campaigns/95/export?format=csv&scope=events",
             "/api/campaigns/95/draft",
             "/api/campaigns/summary",
             "/api/campaigns/overview",
@@ -198,6 +200,35 @@ fn pseudonymous_campaigns_report_over_http_without_identity() {
     assert_eq!(history["events"][0]["time"], "2026-06-01T00:01:00Z");
     assert!(history["events"][0]["record"]["client"].is_null());
 
+    // Downloads name the same participants, in the file and in its name.
+    let (_, activity) = fetch(
+        "reader-key",
+        "/api/campaigns/95/export?format=csv&scope=recipients",
+    );
+    assert!(activity.contains(&format!("participant-1@pseudonymous.invalid,{:032x},", 951)));
+    let excel = request(
+        &api,
+        &base,
+        reqwest::Method::GET,
+        "/api/campaigns/95/export?format=xlsx&scope=all",
+        None,
+    );
+    assert_eq!(excel.status(), 200);
+    assert_eq!(
+        excel.headers()["content-disposition"],
+        "attachment; filename=\"campaign-95.xlsx\""
+    );
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(excel.bytes().unwrap())).unwrap();
+    let mut workbook = String::new();
+    for index in 0..archive.len() {
+        std::io::Read::read_to_string(&mut archive.by_index(index).unwrap(), &mut workbook)
+            .unwrap();
+    }
+    assert!(workbook.contains(&format!("{:032x}", 951)));
+    for identity in IDENTITY {
+        assert!(!workbook.contains(identity), "{identity} in the workbook");
+    }
+
     // Operating the delivery still needs the address; it leads to no participant.
     let delivery = get(&api, &base, "/api/campaigns/95/delivery");
     assert_eq!(delivery["items"][0]["email"], IDENTITY[0]);
@@ -216,10 +247,8 @@ fn pseudonymous_campaigns_report_over_http_without_identity() {
     for (path, expected) in [
         ("/api/campaigns/95/results?recipient=951".to_owned(), 400),
         ("/api/campaigns/95/results?sort=email".to_owned(), 400),
-        (
-            "/api/campaigns/95/export?format=csv&scope=recipients".to_owned(),
-            400,
-        ),
+        ("/api/campaigns/95/export?recipients=951".to_owned(), 400),
+        ("/api/campaigns/95/export?sort=email".to_owned(), 400),
         ("/api/campaigns/95/export?format=json".to_owned(), 400),
         (participant_events(95, 1), 404),
         (
@@ -257,7 +286,11 @@ fn pseudonymous_campaigns_report_over_http_without_identity() {
         directory.path(),
         "UPDATE ruphish_participants SET reference='ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ' WHERE campaign_id=95 AND id=(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=951);",
     );
-    for path in ["/api/campaigns/95", "/api/campaigns/95/results"] {
+    for path in [
+        "/api/campaigns/95",
+        "/api/campaigns/95/results",
+        "/api/campaigns/95/export",
+    ] {
         let (status, body) = fetch("synthetic-bootstrap-token", path);
         assert_eq!(status, 500, "{path}: {body}");
         for identity in IDENTITY {

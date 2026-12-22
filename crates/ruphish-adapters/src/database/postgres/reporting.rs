@@ -56,6 +56,9 @@ const SELECTION: &str = r#"
 , selected AS (SELECT * FROM audience a WHERE ((SELECT event_kind FROM parameters)='[]' AND (SELECT source_filter FROM parameters)='') OR EXISTS(SELECT 1 FROM eligible e WHERE e.subject=a.id AND ((SELECT event_kind FROM parameters)='[]' OR e.message IN (SELECT jsonb_array_elements_text((SELECT event_kind FROM parameters)::jsonb)))))
 , observed AS (SELECT e.* FROM eligible e WHERE (SELECT event_kind FROM parameters)='[]' OR EXISTS(SELECT 1 FROM selected s WHERE s.id=e.subject))
 "#;
+/// A participant's reference and label as an export writes them; empty for campaign-wide events.
+const PSEUDONYM_TEXT: &str =
+    "COALESCE(reference||'participant-'||participant_number||'@pseudonymous.invalid','')";
 const COUNTS: &str = r#"
     CAST(sum(CASE WHEN e.message='Email Sent' THEN 1::bigint ELSE 0::bigint END) AS BIGINT) AS accepted,
     CAST(sum(CASE WHEN e.message='Email Opened' THEN 1::bigint ELSE 0::bigint END) AS BIGINT) AS opened,
@@ -135,7 +138,6 @@ impl Snapshots for Reports {
             .ok_or(Error::NotFound("Campaign"))?;
         let mode = crate::reporting::mode(campaign.try_get("reporting_mode").map_err(storage)?)?;
         f.validate_for(mode)?;
-        crate::reporting::exportable(mode, export)?;
         let (single, selected_ids) = selection(&mut tx, id, mode, f).await?;
         let audience: i64 = sqlx::query_scalar(match mode {
             Mode::Identified => "SELECT count(*) FROM results WHERE campaign_id=$1",
@@ -228,12 +230,20 @@ impl Snapshots for Reports {
             return Err(Error::Invalid("export_too_large: narrow the time range or recipient filter (100000 rows per sheet maximum)".into()));
         }
         if export {
+            // The text that names a row's subject in an event and in a recipient row.
+            let (subject, row) = match mode {
+                Mode::Identified => (
+                    "COALESCE(email,'')",
+                    "COALESCE(email,''),COALESCE(first_name,''),COALESCE(last_name,''),COALESCE(position,'')",
+                ),
+                Mode::Pseudonymous => (PSEUDONYM_TEXT, PSEUDONYM_TEXT),
+            };
             // Each recipient row also carries its two derived 20-byte timestamps.
-            let size = query!(r#"
-                    SELECT COALESCE((SELECT CAST(sum(octet_length(CONCAT(COALESCE(email,''),COALESCE(time,''),COALESCE(message,''),COALESCE(details,'')))) AS BIGINT)
-                    FROM observed),0) + COALESCE((SELECT CAST(sum(octet_length(CONCAT(COALESCE(email,''),COALESCE(first_name,''),COALESCE(last_name,''),COALESCE(position,'')))+40) AS BIGINT)
+            let size = query!(format!(r#"
+                    SELECT COALESCE((SELECT CAST(sum(octet_length(CONCAT({subject},COALESCE(time,''),COALESCE(message,''),COALESCE(details,'')))) AS BIGINT)
+                    FROM observed),0) + COALESCE((SELECT CAST(sum(octet_length(CONCAT({row}))+40) AS BIGINT)
                     FROM selected),0) AS bytes
-                "#)
+                "#))
                 .fetch_one(&mut *tx).await.map_err(storage)?.try_get::<i64,_>("bytes").map_err(storage)?;
             if size > MAX_EXPORT_BYTES {
                 return Err(Error::Invalid(

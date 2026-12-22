@@ -123,6 +123,225 @@ pub(super) fn rid<'a>(delivery: &'a campaign::DeliveryView, name: &str) -> &'a s
     &row.unwrap().rid
 }
 
+/// A CSV download as parsed rows, header first.
+async fn csv_rows(
+    db: &Database,
+    actor: auth::Identity,
+    campaign: i64,
+    filter: reporting::Filter,
+    scope: &str,
+) -> Vec<Vec<String>> {
+    let download = db
+        .reporting()
+        .export(actor, campaign, filter, "csv", scope)
+        .await
+        .unwrap();
+    csv::ReaderBuilder::new()
+        .has_headers(false)
+        .from_reader(download.bytes.as_slice())
+        .records()
+        .map(|row| row.unwrap().iter().map(str::to_owned).collect())
+        .collect()
+}
+
+/// Every part of a complete Excel download, by its path in the archive.
+async fn workbook(
+    db: &Database,
+    actor: auth::Identity,
+    campaign: i64,
+    filter: reporting::Filter,
+) -> std::collections::BTreeMap<String, String> {
+    let download = db
+        .reporting()
+        .export(actor, campaign, filter, "xlsx", "all")
+        .await
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(download.bytes)).unwrap();
+    let mut parts = std::collections::BTreeMap::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
+        parts.insert(name, String::from_utf8(content).unwrap());
+    }
+    parts
+}
+
+/// Downloads of the campaign that ran `journey` carry its whole report by pseudonym only.
+async fn exports(
+    db: &Database,
+    actor: auth::Identity,
+    delivery: &campaign::DeliveryView,
+    active: &reporting::Pseudonym,
+    references: &[reporting::ParticipantReference],
+) {
+    let id = delivery.campaign.id;
+    let assert_anonymous = |case: &str, content: &str| {
+        for marker in MARKERS
+            .into_iter()
+            .chain(["identity-marker.test", "firefox", "Firefox"])
+            .chain(delivery.items.iter().map(|row| row.rid.as_str()))
+        {
+            assert!(!content.contains(marker), "{marker} in {case}: {content}");
+        }
+    };
+
+    // One row per participant with its delivery state and counts.
+    let rows = csv_rows(db, actor, id, filter(), "recipients").await;
+    assert_anonymous("participants", &format!("{rows:?}"));
+    assert_eq!(
+        rows[0],
+        [
+            "Participant",
+            "Participant reference",
+            "Delivery",
+            "Accepted events",
+            "Open events",
+            "Click events",
+            "Submission events",
+            "Report events",
+            "Send Date (UTC)",
+            "Modified Date (UTC)",
+        ]
+    );
+    assert_eq!(
+        rows[1..].iter().map(|row| &row[0]).collect::<Vec<_>>(),
+        [
+            "participant-1@pseudonymous.invalid",
+            "participant-2@pseudonymous.invalid",
+            "participant-3@pseudonymous.invalid"
+        ]
+    );
+    let row = rows.iter().find(|row| row[1] == active.reference.as_str());
+    let row = row.expect("the participant with every observation");
+    assert_eq!(row[0], active.label());
+    assert_eq!(row[2..8], ["accepted", "1", "1", "1", "1", "1"]);
+    assert!(row[8].ends_with('Z') && row[9].ends_with('Z'));
+    assert_eq!(rows.iter().filter(|row| row[2] == "failed").count(), 1);
+    let reversed = reporting::Filter {
+        order: SortDirection::Desc,
+        // Downloads hold every matching row, not the requested page.
+        limit: 1,
+        ..filter()
+    };
+    let reversed = csv_rows(db, actor, id, reversed, "recipients").await;
+    assert_eq!(reversed.len(), 4);
+    assert_eq!(reversed[1], rows[3]);
+
+    // One row per event, including delivery events, each naming its participant.
+    let rows = csv_rows(db, actor, id, filter(), "events").await;
+    assert_anonymous("events", &format!("{rows:?}"));
+    assert_eq!(
+        rows[0],
+        [
+            "Event ID",
+            "Participant",
+            "Participant reference",
+            "Time (UTC)",
+            "Event",
+            "Source",
+            "Password present",
+            "Edited",
+        ]
+    );
+    let kinds = |rows: &[Vec<String>], kind: &str| rows.iter().filter(|row| row[4] == kind).count();
+    for (kind, count) in [
+        ("Email Sent", 2),
+        ("Email Opened", 2),
+        ("Clicked Link", 1),
+        ("Submitted Data", 1),
+        ("Email Reported", 1),
+    ] {
+        assert_eq!(kinds(&rows, kind), count, "{kind}");
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row[1].is_empty() && row[2].is_empty()),
+        "campaign-wide events name no participant"
+    );
+
+    // One participant's history, and a selection of several.
+    let history = reporting::Filter {
+        participant: Some(active.reference.clone()),
+        ..filter()
+    };
+    let history = csv_rows(db, actor, id, history, "events").await;
+    assert_eq!(history.len(), 6, "a header and five observations");
+    assert!(
+        history[1..]
+            .iter()
+            .all(|row| row[1] == active.label() && row[2] == active.reference.as_str())
+    );
+    let several = reporting::Filter {
+        participants: references[..2].to_vec(),
+        ..filter()
+    };
+    let several_rows = csv_rows(db, actor, id, several.clone(), "recipients").await;
+    assert_eq!(several_rows.len(), 3);
+
+    // The workbook holds the same data; its other parts and metadata reveal nothing either.
+    let parts = workbook(db, actor, id, several).await;
+    for (name, content) in &parts {
+        assert_anonymous(name, content);
+        assert!(!content.contains("<t>Email</t>") && !content.contains("Recipient"));
+    }
+    for sheet in ["Summary", "Participants", "Events"] {
+        assert!(parts["xl/workbook.xml"].contains(&format!("name=\"{sheet}\"")));
+    }
+    assert!(parts["xl/worksheets/sheet1.xml"].contains(&format!(
+        "<t>{},{}</t>",
+        references[0].as_str(),
+        references[1].as_str()
+    )));
+    for sheet in ["sheet2", "sheet3"] {
+        let content = &parts[&format!("xl/worksheets/{sheet}.xml")];
+        assert!(content.contains(references[0].as_str()), "{sheet}");
+        assert!(!content.contains(references[2].as_str()), "{sheet}");
+    }
+    let formula = reporting::Filter {
+        search: "=1+1".into(),
+        ..filter()
+    };
+    let parts = workbook(db, actor, id, formula).await;
+    assert!(parts["xl/worksheets/sheet1.xml"].contains("<t>=1+1</t>"));
+    assert!(parts.values().all(|content| !content.contains("<f>")));
+
+    // Adversarial: identity neither finds nor selects rows to download.
+    for marker in MARKERS {
+        let probe = reporting::Filter {
+            search: marker.into(),
+            ..filter()
+        };
+        for scope in ["recipients", "events"] {
+            let rows = csv_rows(db, actor, id, probe.clone(), scope).await;
+            assert_eq!(rows.len(), 1, "{marker} in {scope}");
+        }
+    }
+    let audience_row = delivery.items[0].id;
+    for probe in [
+        reporting::Filter {
+            recipient: Some(audience_row),
+            ..filter()
+        },
+        reporting::Filter {
+            recipients: vec![audience_row],
+            ..filter()
+        },
+        reporting::Filter {
+            sort: Some(RecipientSort::Email),
+            ..filter()
+        },
+    ] {
+        assert!(matches!(
+            db.reporting()
+                .export(actor, id, probe, "csv", "recipients")
+                .await,
+            Err(Error::Invalid(_))
+        ));
+    }
+}
+
 pub(super) async fn exercise(
     db: &Database,
     inspect: &mut Inspector,
@@ -374,12 +593,7 @@ pub(super) async fn exercise(
             .await,
         Err(Error::NotFound(_))
     ));
-    assert!(matches!(
-        reports
-            .export(actor, created.id, filter(), "csv", "events")
-            .await,
-        Err(Error::Invalid(code)) if code == "export_pseudonymous_unavailable"
-    ));
+    exports(db, actor, &delivery, &active, &references).await;
 
     // Each campaign allocates fresh references; another campaign's reference selects nothing.
     input.name = "Pseudonymous reporting again".into();
@@ -441,19 +655,64 @@ pub(super) async fn exercise(
         "identified reporting keeps identity"
     );
 
-    // A corrupt stored reference fails explicitly instead of falling back to identity.
+    let named = csv_rows(db, actor, identified.id, filter(), "recipients").await;
+    assert_eq!(named[0][1], "Email");
+    assert!(
+        named[1..].iter().any(|row| row[1] == MARKERS[0]),
+        "identified exports keep identity"
+    );
+
+    // A reference that reads as a number stays the exact text it is.
+    let digits = "1".repeat(32);
+    let reference = |to: &str, from: &str| {
+        format!(
+            "UPDATE ruphish_participants SET reference='{to}' WHERE campaign_id={} AND reference='{from}'",
+            again.id
+        )
+    };
     inspect
-        .execute(&format!(
-            "UPDATE ruphish_participants SET reference='{}' WHERE campaign_id={} AND reference='{}'",
-            "Z".repeat(32),
-            again.id,
-            fresh[0].subject.reference.as_str()
-        ))
+        .execute(&reference(&digits, fresh[0].subject.reference.as_str()))
         .await;
+    let sheets = workbook(db, actor, again.id, filter()).await;
+    assert!(
+        sheets["xl/worksheets/sheet2.xml"].contains(&format!("<t>{digits}</t>")),
+        "a numeric reference must not lose digits in a number cell"
+    );
+
+    // A corrupt stored reference fails explicitly instead of falling back to identity.
+    inspect.execute(&reference(&"Z".repeat(32), &digits)).await;
     assert!(matches!(
         reports.analysis(actor, again.id, filter()).await,
         Err(Error::Internal)
     ));
+    for (format, scope) in [("csv", "recipients"), ("xlsx", "all")] {
+        assert!(
+            matches!(
+                reports
+                    .export(actor, again.id, filter(), format, scope)
+                    .await,
+                Err(Error::Internal)
+            ),
+            "{format} {scope}"
+        );
+    }
+
+    // The input bound applies to pseudonymous snapshots as well.
+    if matches!(inspect, Inspector::Sqlite(_)) {
+        inspect
+            .execute(&format!(
+                "UPDATE events SET metadata=json_object('padding',printf('%.*c',{},'x')) WHERE id=(SELECT min(id) FROM events WHERE campaign_id={})",
+                33 * 1024 * 1024,
+                created.id
+            ))
+            .await;
+        assert!(matches!(
+            reports
+                .export(actor, created.id, filter(), "csv", "events")
+                .await,
+            Err(Error::Invalid(message)) if message.contains("32 MiB")
+        ));
+    }
 
     for id in [created.id, again.id, identified.id] {
         campaigns.delete(actor, id).await.unwrap();

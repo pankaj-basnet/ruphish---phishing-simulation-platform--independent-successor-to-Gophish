@@ -287,7 +287,7 @@ These are coarse request categories, not verified device identities. Responses e
 
 ## GET `/api/campaigns/{id}/export`
 
-Download the filtered snapshot. Exports are available for identified campaigns; a pseudonymous campaign returns `400`. **Request:** query `reporting::Filter`, no body. **Response:** `200 OK`, CSV bytes or an XLSX workbook, with `Content-Disposition: attachment`.
+Download the filtered snapshot in the campaign's [reporting mode](#reporting-mode). **Request:** query `reporting::Filter`, no body. **Response:** `200 OK`, CSV bytes or an XLSX workbook, with `Content-Disposition: attachment`.
 
 ```sh
 curl --request GET "$RUPHISH_URL/api/campaigns/1/export?format=csv&scope=events" \
@@ -302,3 +302,12 @@ Event ID,Recipient ID,Email,Time (UTC),Event,Source,Password present,Edited,Brow
 ```
 
 For a workbook containing both tables, request `?format=xlsx&scope=all` and save the response as `.xlsx`. Its media type is `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`; the response is binary, not JSON. Export contains the selected snapshot rather than just the current on-screen page. Recipient send and modification dates are whole UTC seconds, while event times keep their recorded precision. CSV cells beginning with spreadsheet formula characters are prefixed to prevent formula execution.
+
+An export of a pseudonymous campaign uses the same routes, scopes, filters, and limits, and names participants instead of recipients:
+
+| Table | Identified columns | Pseudonymous columns |
+| --- | --- | --- |
+| `recipients` | Recipient ID, Email, Name, First Name, Last Name, Position | Participant, Participant reference |
+| `events` | Recipient ID, Email, Browser, Operating system, Device | Participant, Participant reference; both empty for campaign-wide events |
+
+All other columns are the same in both modes. **Participant** holds the label and **Participant reference** the reference from the results. In a workbook, the **Recipients** sheet is named **Participants**, and **Summary** lists the selected participant references.

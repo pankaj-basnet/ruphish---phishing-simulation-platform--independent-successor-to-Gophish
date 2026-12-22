@@ -75,15 +75,6 @@ pub(crate) fn event_message() -> String {
     sql
 }
 
-/// Pseudonymous downloads wait for exports that apply the reporting contract (#136); until
-/// then they fail explicitly instead of producing identified files.
-pub(crate) fn exportable(mode: Mode, export: bool) -> Result<(), Error> {
-    if export && mode == Mode::Pseudonymous {
-        return Err(Error::Invalid("export_pseudonymous_unavailable".into()));
-    }
-    Ok(())
-}
-
 /// The campaign's reporting mode, as stored; a campaign without recorded policy is identified.
 pub(crate) fn mode(stored: Option<String>) -> Result<Mode, Error> {
     stored.map_or(Ok(Mode::Identified), |stored| {
