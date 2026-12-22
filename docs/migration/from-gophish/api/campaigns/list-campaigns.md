@@ -25,6 +25,7 @@ Use a Bearer API key. The [common changes](../common-contract-changes.md) explai
 | `id`, `name`, `status`, `url` | Integer ID and strings. | Retained. `status` is campaign lifecycle, not SMTP outcome. |
 | Schedule/completion dates | RFC 3339 strings; unset values can be Go zero time. | Nullable RFC 3339 strings. Use null for no deadline or completion. |
 | Attribution and `track_opens` | Absent. | Nullable attribution fields and an explicit boolean open-tracking setting. |
+| `reporting_mode` | Absent. | `identified` or `pseudonymous`. Migrated campaigns are `identified`; a [pseudonymous campaign](../../../../api/results-and-exports.md#reporting-mode) has no recipient fields. |
 | `template`, `page`, `smtp` | Related resource objects loaded from saved resources. | Authored content/sender identity snapshots with resource metadata. SMTP transport stays live; password is omitted and `has_password` added. |
 | `results[].id` | String public recipient token. | Still a string token here. Numeric IDs in analysis/delivery are different identifiers. |
 | `results[].ip`, `latitude`, `longitude` | Could contain network/location data. | Removed. Ruphish keeps no network or location data for recipients. |
@@ -212,6 +213,7 @@ curl --request GET "$RUPHISH_URL/api/campaigns/" \
       "username": "training@example.com",
       "has_password": true
     },
+    "reporting_mode": "identified",
     "results": [
       {
         "id": "AbCd1234",

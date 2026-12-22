@@ -24,6 +24,7 @@ Example response:
 
 ```json
 {
+  "reporting_mode": "identified",
   "track_opens": true,
   "first_observed": {
     "accepted": null,
@@ -137,6 +138,8 @@ Example response:
 | --- | --- | --- |
 | `recipient` | `integer or null` | Recipient row identity. |
 | `recipients` | `string` | Comma-separated recipient identities for multi-selection; empty means all. |
+| `participant` | `string or null` | Participant reference; pseudonymous campaigns only. |
+| `participants` | `string` | Comma-separated participant references for multi-selection; empty means all. Pseudonymous campaigns only. |
 | `from` | `integer or null` | Inclusive UTC seconds. |
 | `until` | `integer or null` | Exclusive UTC seconds. |
 | `event` | `string` | Select recipients with any of these comma-separated event identifiers in the time/source scope, retaining all their scoped events. Empty means no selection. Validated by HTTP. |
@@ -154,10 +157,11 @@ Example response:
 | Parameter | Accepted values and behavior |
 | --- | --- |
 | recipient / recipients | A numeric recipient ID, or comma-separated numeric IDs. Omission or an empty multi-selection selects all. |
+| participant / participants | A 32-character reference, or comma-separated references. Omission or an empty multi-selection selects all. |
 | from / until | Inclusive start and exclusive end in Unix seconds; start must precede end. |
 | event | Comma-separated keys: `campaign_created`, `email_sent`, `email_error`, `email_opened`, `link_clicked`, `form_submitted`, `email_reported`, `delivery_reconciled`. Selects recipients with any matching event and retains their other scoped events. |
 | source | `operator`, `legacy`, `application`, `public`, or `mailbox`; empty means all. |
-| sort / order | Recipient sort: `email` (default), `name`, `delivery`, `accepted`, `opened`, `clicked`, `submitted`, `reported`. Direction: `asc` (default) or `desc`. |
+| sort / order | Recipient sort: `email` (default), `name`, `participant` (pseudonymous campaigns, where it is the default), `delivery`, `accepted`, `opened`, `clicked`, `submitted`, `reported`. Direction: `asc` (default) or `desc`. |
 | event_sort / event_order | Event sort: `time` (default), `kind`, `source`, or `password_present`. Direction defaults to `desc`. |
 | offset / limit | Defaults 0 and 50. Limit must be 1–200. Recipient and event orderings are independent. |
 | format / scope | Export only: `csv` or `xlsx`; `events`, `recipients`, or `all`. CSV cannot use `all`. Defaults: `csv`, `events`. |
@@ -166,6 +170,7 @@ Example response:
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
+| `reporting_mode` | `string` | `identified` or `pseudonymous`; selects the row fields described under [reporting mode](#reporting-mode). |
 | `track_opens` | `boolean` | Whether open counts represent an enabled observation channel. |
 | `first_observed` | `ObservationTimes` | First observed UTC second per metric, before pagination; absent without valid evidence. |
 | `last_observed` | `ObservationTimes` | Latest observed UTC second per metric, before pagination. |
@@ -223,6 +228,47 @@ A recorded event kind is tagged JSON, for example:
 
 Imported unrecognized kinds use `{"type":"historical","value":"Original label"}`. Presence fields record booleans, not entered usernames or passwords. Null means unknown evidence; it is different from false.
 
+### Reporting mode
+
+Every campaign reports in one mode, fixed when it is created. Campaigns created through the API or the application are currently always `identified`; `pseudonymous` is part of the contract so that clients can handle it before it can be selected.
+
+A pseudonymous campaign records and reports the same observations: totals, progression, charts, delivery states, event kinds, and event times are identical. Only the way it refers to a person differs. Rows carry a `participant` instead of recipient fields:
+
+```json
+{
+  "participant": {
+    "reference": "5f0c6d0e9b7a4c0f8a4be2c1d3f60718",
+    "number": 1,
+    "label": "participant-1@pseudonymous.invalid"
+  },
+  "delivery": "accepted",
+  "counts": {
+    "accepted": 1,
+    "opened": 1,
+    "clicked": 1,
+    "submitted": 0,
+    "reported": 0
+  }
+}
+```
+
+| Attribute | Type | Contract |
+| --- | --- | --- |
+| `reference` | `string` | Random 32-character reference, valid only within its campaign. Use it to select a participant's results and [events](event-corrections.md). |
+| `number` | `integer` | Participant number within the campaign, assigned in random order. |
+| `label` | `string` | Display text on a reserved domain that can never receive mail. It is not an address. |
+
+| Identified | Pseudonymous |
+| --- | --- |
+| `recipients` with `id`, `email`, `name` | `participants` with `participant` |
+| `events` with `recipient_id`, `email`, `client` | `events` with `participant`, null for campaign-wide events |
+| Selection by `recipient` or `recipients`; `sort` by `email` (default) or `name` | Selection by `participant` or `participants`; `sort` by `participant` (default) |
+| `search` matches address and name | `search` matches label and reference |
+
+Using the other mode's selector or sort key returns `400`. Names, addresses, positions, group membership, client categories, public tracking tokens, and recipient IDs never appear in pseudonymous results, and searching for them finds nothing.
+
+Pseudonymous reporting is not anonymous. The [delivery view](delivery-and-history.md) keeps the addresses that sending needs, and exact times can be matched against it or against other systems such as mail and proxy logs.
+
 ### Client observations
 
 `client` is null when no client observation was collected. Otherwise it has this shape:
@@ -241,7 +287,7 @@ These are coarse request categories, not verified device identities. Responses e
 
 ## GET `/api/campaigns/{id}/export`
 
-Download the filtered snapshot. **Request:** query `reporting::Filter`, no body. **Response:** `200 OK`, CSV bytes or an XLSX workbook, with `Content-Disposition: attachment`.
+Download the filtered snapshot. Exports are available for identified campaigns; a pseudonymous campaign returns `400`. **Request:** query `reporting::Filter`, no body. **Response:** `200 OK`, CSV bytes or an XLSX workbook, with `Content-Disposition: attachment`.
 
 ```sh
 curl --request GET "$RUPHISH_URL/api/campaigns/1/export?format=csv&scope=events" \

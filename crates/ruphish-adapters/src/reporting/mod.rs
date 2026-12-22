@@ -63,12 +63,42 @@ impl Repository for Reporting {
     }
 }
 
-/// Only typed, closed SQL fragments reach ORDER BY; user strings never do.
-pub(crate) fn recipient_order(filter: &Filter, provider: &str) -> String {
+/// Event kind labels from stored identifiers for an `events` row aliased `e`, generated from the
+/// domain's kinds so pseudonymous reports read events without the identity-resolving
+/// `event_history` view. Unknown imported kinds keep their stored name, as in that view.
+pub(crate) fn event_message() -> String {
+    let mut sql = String::from("CASE e.kind");
+    for kind in Kind::ALL {
+        sql.push_str(&format!(" WHEN '{}' THEN '{}'", kind.key(), kind.label()));
+    }
+    sql.push_str(" ELSE e.kind END");
+    sql
+}
+
+/// Pseudonymous downloads wait for exports that apply the reporting contract (#136); until
+/// then they fail explicitly instead of producing identified files.
+pub(crate) fn exportable(mode: Mode, export: bool) -> Result<(), Error> {
+    if export && mode == Mode::Pseudonymous {
+        return Err(Error::Invalid("export_pseudonymous_unavailable".into()));
+    }
+    Ok(())
+}
+
+/// The campaign's reporting mode, as stored; a campaign without recorded policy is identified.
+pub(crate) fn mode(stored: Option<String>) -> Result<Mode, Error> {
+    stored.map_or(Ok(Mode::Identified), |stored| {
+        Mode::from_stored(&stored).ok_or(Error::Internal)
+    })
+}
+
+/// Only typed, closed SQL fragments reach ORDER BY; user strings never do. The filter was
+/// validated for `mode`, so identity columns always exist in the rows being ordered.
+pub(crate) fn recipient_order(filter: &Filter, mode: Mode, provider: &str) -> String {
     use ruphish_domain::reporting::{RecipientSort as S, SortDirection};
-    let (column, text) = match filter.sort {
+    let (column, text) = match filter.sort_for(mode) {
         S::Email => ("email", true),
         S::Name => ("TRIM(name)", true),
+        S::Participant => ("participant_number", false),
         S::Delivery => ("delivery", true),
         S::Accepted => ("accepted", false),
         S::Opened => ("opened", false),
@@ -154,36 +184,29 @@ pub(crate) fn created_second(created_date: Option<String>) -> Option<i64> {
         .map(|time| time.as_second())
 }
 
-/// One recipient row of a report page; `latest` is the recipient's latest event in UTC seconds.
-/// `storage` is the provider's classification of a read failure.
-pub(crate) fn recipient<R>(
+/// Delivery, dates and counts shared by both reporting modes' rows; `latest` is the row's latest
+/// event in UTC seconds. `storage` is the provider's classification of a read failure.
+fn reported<R, S>(
     row: &R,
+    subject: S,
     created: Option<i64>,
     storage: fn(sqlx::Error) -> Error,
-) -> Result<Recipient, Error>
+) -> Result<Recipient<S>, Error>
 where
     R: sqlx::Row,
     for<'c> &'c str: sqlx::ColumnIndex<R>,
     for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<i64>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
     let count = |column: &str| row.try_get::<i64, _>(column).map_err(storage);
     Ok(Recipient {
-        id: row.try_get("id").map_err(storage)?,
-        email: row.try_get("email").map_err(storage)?,
-        name: row
-            .try_get::<String, _>("name")
-            .map_err(storage)?
-            .trim()
-            .into(),
+        subject,
         // Every recipient has a delivery; a missing row is corrupt state.
         delivery: ruphish_domain::campaign::DeliveryState::from_stored(
             &row.try_get::<String, _>("delivery").map_err(storage)?,
         )
         .ok_or(Error::Internal)?,
-        first_name: row.try_get("first_name").map_err(storage)?,
-        last_name: row.try_get("last_name").map_err(storage)?,
-        position: row.try_get("position").map_err(storage)?,
         send_date: row.try_get("due").map_err(storage)?,
         modified_date: ruphish_domain::campaign::recipient_modified(
             row.try_get("latest").map_err(storage)?,
@@ -196,5 +219,131 @@ where
             count("submitted")?,
             count("reports")?,
         ],
+    })
+}
+
+/// One identified recipient row of a report page.
+pub(crate) fn recipient<R>(
+    row: &R,
+    created: Option<i64>,
+    storage: fn(sqlx::Error) -> Error,
+) -> Result<Recipient<Person>, Error>
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<i64>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let person = Person {
+        id: row.try_get("id").map_err(storage)?,
+        email: row.try_get("email").map_err(storage)?,
+        name: row
+            .try_get::<String, _>("name")
+            .map_err(storage)?
+            .trim()
+            .into(),
+        first_name: row.try_get("first_name").map_err(storage)?,
+        last_name: row.try_get("last_name").map_err(storage)?,
+        position: row.try_get("position").map_err(storage)?,
+    };
+    reported(row, person, created, storage)
+}
+
+/// One pseudonymous participant row of a report page.
+pub(crate) fn participant<R>(
+    row: &R,
+    created: Option<i64>,
+    storage: fn(sqlx::Error) -> Error,
+) -> Result<Recipient<Pseudonym>, Error>
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<i64>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let pseudonym = pseudonym(row, storage)?.ok_or(Error::Internal)?;
+    reported(row, pseudonym, created, storage)
+}
+
+/// The pseudonym in a row's `reference` and `participant_number` columns; none for campaign-wide events.
+/// A stored reference that is not canonical is corrupt state, never presented.
+pub(crate) fn pseudonym<R>(
+    row: &R,
+    storage: fn(sqlx::Error) -> Error,
+) -> Result<Option<Pseudonym>, Error>
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> Option<i64>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let reference: Option<String> = row.try_get("reference").map_err(storage)?;
+    let number: Option<i64> = row.try_get("participant_number").map_err(storage)?;
+    match (reference, number) {
+        (None, None) => Ok(None),
+        (Some(reference), Some(number)) => Ok(Some(Pseudonym {
+            reference: ParticipantReference::parse(&reference).ok_or(Error::Internal)?,
+            number,
+        })),
+        _ => Err(Error::Internal),
+    }
+}
+
+/// One event row of a report page with the subject its mode presents. Only presence flags
+/// leave the stored metadata.
+pub(crate) fn event<R, S>(
+    row: &R,
+    subject: S,
+    storage: fn(sqlx::Error) -> Error,
+) -> Result<Event<S>, Error>
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> bool: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let details = row
+        .try_get::<Option<String>, _>("details")
+        .map_err(storage)?
+        .unwrap_or_default();
+    let safe: serde_json::Value =
+        serde_json::from_str(&crate::participant_privacy::details(&details)).unwrap_or_default();
+    Ok(Event {
+        subject,
+        edited: row.try_get("edited").map_err(storage)?,
+        id: row.try_get("id").map_err(storage)?,
+        time: row.try_get("time").map_err(storage)?,
+        kind: ruphish_domain::events::RecordedKind::from_label(
+            row.try_get("message").map_err(storage)?,
+        ),
+        source: Source::from_stored(&row.try_get::<String, _>("source").map_err(storage)?)
+            .ok_or(Error::Internal)?,
+        password_present: safe["password_present"].as_bool(),
+        username_present: safe["username_present"].as_bool(),
+    })
+}
+
+/// Identified reporting's subject of an `event_history` row.
+pub(crate) fn addressed<R>(row: &R, storage: fn(sqlx::Error) -> Error) -> Result<Addressed, Error>
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> Option<i64>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    Ok(Addressed {
+        recipient_id: row.try_get("recipient_id").map_err(storage)?,
+        email: row.try_get("email").map_err(storage)?,
+        client: crate::participant_privacy::client(
+            row.try_get::<Option<String>, _>("client")
+                .map_err(storage)?
+                .as_deref(),
+        )?,
     })
 }

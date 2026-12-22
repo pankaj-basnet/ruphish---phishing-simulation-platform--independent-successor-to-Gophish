@@ -22,7 +22,7 @@ Use a Bearer API key. The [common changes](../common-contract-changes.md) explai
 | Attribute / behavior | Gophish 0.12.1 | Ruphish / client change |
 | --- | --- | --- |
 | `total`, `campaigns` | Integer and array scoped to current user. | Same wrapper, now shared installation campaigns. |
-| Summary fields | `id`, `name`, dates, `status`, and `stats`. | Retained, with nullable dates, attribution, and `track_opens`. |
+| Summary fields | `id`, `name`, dates, `status`, and `stats`. | Retained, with nullable dates, attribution, `track_opens`, and `reporting_mode`. |
 | `stats.total` | Integer audience size. | Same unit: recipients. |
 | `stats.sent` | Derived from recipient status; later engagement implied sent. | Recorded SMTP acceptance progression; a click alone does not establish acceptance. |
 | `stats.opened`, `stats.clicked` | Cumulative status-derived counts. | Cumulative progression under current rules. Distinguish these from raw observed-event counts. |
@@ -98,6 +98,7 @@ curl --request GET "$RUPHISH_URL/api/campaigns/summary" \
       "launch_date": "2030-01-01T00:00:00Z",
       "send_by_date": null,
       "completed_date": null,
+      "reporting_mode": "identified",
       "stats": {
         "total": 1,
         "sent": 0,

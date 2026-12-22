@@ -190,7 +190,7 @@ async fn exercise(db: &Database) {
                         actor,
                         900,
                         reporting::Filter {
-                            sort,
+                            sort: Some(sort),
                             order,
                             limit: 2,
                             offset,
@@ -200,7 +200,14 @@ async fn exercise(db: &Database) {
                     .await
                     .unwrap();
                 assert_eq!(page.recipient_total, 5);
-                actual.extend(page.recipients.into_iter().map(|row| row.id));
+                actual.extend(
+                    page.rows
+                        .identified()
+                        .unwrap()
+                        .0
+                        .iter()
+                        .map(|row| row.subject.id),
+                );
             }
             assert_eq!(actual, expected);
             let download = reports
@@ -208,7 +215,7 @@ async fn exercise(db: &Database) {
                     actor,
                     900,
                     reporting::Filter {
-                        sort,
+                        sort: Some(sort),
                         order,
                         limit: 2,
                         offset: 2,
@@ -271,7 +278,7 @@ async fn exercise(db: &Database) {
                 )
                 .await
                 .unwrap();
-            actual.extend(page.events.into_iter().map(|row| row.id));
+            actual.extend(page.rows.identified().unwrap().1.iter().map(|row| row.id));
         }
         assert_eq!(actual, expected);
     }
@@ -280,7 +287,7 @@ async fn exercise(db: &Database) {
             actor,
             900,
             reporting::Filter {
-                sort: RecipientSort::Opened,
+                sort: Some(RecipientSort::Opened),
                 order: SortDirection::Desc,
                 event: vec![ruphish_domain::events::Kind::EmailOpened],
                 limit: 1,
@@ -291,7 +298,7 @@ async fn exercise(db: &Database) {
         .await
         .unwrap();
     assert_eq!(filtered.recipient_total, 2);
-    assert_eq!(filtered.recipients[0].id, 9004);
+    assert_eq!(filtered.rows.identified().unwrap().0[0].subject.id, 9004);
     assert_eq!(
         reports
             .analysis(
@@ -634,7 +641,7 @@ async fn delivery_states(db: &Database) {
                 actor,
                 900,
                 reporting::Filter {
-                    sort: RecipientSort::Delivery,
+                    sort: Some(RecipientSort::Delivery),
                     order,
                     limit: 50,
                     ..Default::default()
@@ -644,26 +651,35 @@ async fn delivery_states(db: &Database) {
             .unwrap();
         assert_eq!(
             snapshot
-                .recipients
+                .rows
+                .identified()
+                .unwrap()
+                .0
                 .iter()
-                .map(|row| row.id)
+                .map(|row| row.subject.id)
                 .collect::<Vec<_>>(),
             expected
         );
         assert_eq!(
             snapshot
-                .recipients
+                .rows
+                .identified()
+                .unwrap()
+                .0
                 .iter()
-                .find(|row| row.id == 9004)
+                .find(|row| row.subject.id == 9004)
                 .unwrap()
                 .delivery,
             ruphish_domain::campaign::DeliveryState::Cancelled
         );
         assert_eq!(
             snapshot
-                .recipients
+                .rows
+                .identified()
+                .unwrap()
+                .0
                 .iter()
-                .find(|row| row.id == 9005)
+                .find(|row| row.subject.id == 9005)
                 .unwrap()
                 .delivery,
             ruphish_domain::campaign::DeliveryState::Unknown
@@ -712,15 +728,25 @@ async fn event_selection(db: &Database) {
     let selected = reports.analysis(actor, 950, filter.clone()).await.unwrap();
     assert_eq!(selected.audience, 4);
     assert_eq!(selected.recipient_total, 1);
-    assert_eq!(selected.recipients[0].id, 9501);
+    assert_eq!(selected.rows.identified().unwrap().0[0].subject.id, 9501);
     assert_eq!(selected.event_total, 5);
     assert_eq!(
-        selected.events.iter().map(|e| e.id).collect::<Vec<_>>(),
+        selected
+            .rows
+            .identified()
+            .unwrap()
+            .1
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
         [95001, 95002, 95003, 95004, 95005]
     );
     assert_eq!(selected.totals, [0, 1, 1, 2, 1]);
     assert_eq!(selected.unique, [0, 1, 1, 1, 1]);
-    assert_eq!(selected.recipients[0].counts, [0, 1, 1, 2, 1]);
+    assert_eq!(
+        selected.rows.identified().unwrap().0[0].counts,
+        [0, 1, 1, 2, 1]
+    );
     assert_eq!(
         selected.first_observed,
         [
@@ -746,10 +772,13 @@ async fn event_selection(db: &Database) {
         .await
         .unwrap();
     assert_eq!(union.recipient_total, 2);
-    assert_eq!(union.recipients[0].id, 9503);
-    assert_eq!(union.recipients[0].counts, [0, 0, 1, 0, 1]);
+    assert_eq!(union.rows.identified().unwrap().0[0].subject.id, 9503);
+    assert_eq!(
+        union.rows.identified().unwrap().0[0].counts,
+        [0, 0, 1, 0, 1]
+    );
     assert_eq!(union.event_total, 7);
-    assert_eq!(union.events.len(), 1);
+    assert_eq!(union.rows.identified().unwrap().1.len(), 1);
     assert_eq!(union.totals, [0, 1, 2, 2, 2]);
     assert_eq!(union.unique, [0, 1, 2, 1, 2]);
     assert_eq!(union.buckets[0].counts, [0, 1, 2, 2, 2]);

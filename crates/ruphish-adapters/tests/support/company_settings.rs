@@ -272,7 +272,7 @@ pub(super) async fn exercise(db: &Database) {
         .await
         .unwrap();
     let first = campaigns.create(who, launch.clone(), now).await.unwrap();
-    let rid = first.results[0].rid.clone();
+    let rid = first.results()[0].rid.clone();
     assert!(
         db.interactions()
             .interact(
@@ -506,7 +506,7 @@ pub(super) async fn exercise(db: &Database) {
     for (owner, id) in [(who, first.id), (other, second.id), (who, third.id)] {
         let closed = campaigns.get(owner, id).await.unwrap();
         assert_eq!(closed.status.as_str(), "Completed");
-        assert_eq!(closed.results.len(), 1);
+        assert_eq!(closed.results().len(), 1);
     }
     assert!(campaigns.draft(other, draft.id).await.is_ok());
     assert!(

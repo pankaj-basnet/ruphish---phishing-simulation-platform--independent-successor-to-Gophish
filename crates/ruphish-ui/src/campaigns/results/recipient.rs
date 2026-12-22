@@ -1,6 +1,7 @@
 //! Independent recipient results page: identity and individual observations.
 use crate::api::client::Api;
 use crate::campaigns::queries::CampaignQueries;
+use crate::campaigns::queries::IdentifiedResults as Results;
 use crate::shared::components::*;
 use crate::shared::datetime::display::instant;
 use crate::shared::feedback::Message;
@@ -8,7 +9,6 @@ use crate::tr;
 use crate::trs;
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
-use ruphish_contracts::campaign::reads::Results;
 use ruphish_contracts::reporting::Filter;
 
 pub(crate) fn page(api: Api) -> impl IntoView {

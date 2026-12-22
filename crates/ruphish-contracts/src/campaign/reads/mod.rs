@@ -82,6 +82,8 @@ pub struct Header {
     pub id: i64,
     /// Display name.
     pub name: String,
+    /// How this campaign's reporting refers to its participants.
+    pub reporting_mode: ruphish_domain::reporting::Mode,
     /// Lifecycle state.
     pub status: ruphish_domain::campaign::CampaignStatus,
     /// Preserved timestamp.
@@ -140,8 +142,6 @@ pub struct Delivery {
     pub policy: Option<Policy>,
     /// Whether this process runs delivery workers.
     pub mailer_enabled: bool,
-    /// Most recent campaign events.
-    pub activity: Vec<Activity>,
 }
 
 /// Current recipient delivery state.
@@ -149,6 +149,10 @@ pub struct Delivery {
 pub struct DeliveryRow {
     /// Internal recipient identity.
     pub id: i64,
+    /// Participant reference selecting this recipient's event history. Null in a pseudonymous
+    /// campaign, whose delivery view never connects an address to its participant.
+    #[serde(deserialize_with = "nullable")]
+    pub participant: Option<String>,
     /// Opaque public recipient identifier.
     pub rid: String,
     /// Administrator-supplied recipient address.
@@ -190,38 +194,27 @@ pub struct Attempt {
     pub message_id: String,
 }
 
-/// Sanitized campaign activity.
+/// A page of one recipient's transport attempts; engagement is never part of it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Activity {
-    /// Immutable coarse request categories, when observed.
-    pub client: Option<ruphish_domain::events::client_info::Info>,
-    /// Event identity.
-    pub id: i64,
-    /// Preserved timestamp.
-    #[serde(deserialize_with = "nullable")]
-    pub time: Option<String>,
-    /// Administrator-supplied recipient address.
-    pub email: String,
-    /// Event kind.
-    pub message: String,
-    /// Sanitized event metadata, never participant values.
-    pub details: String,
-}
-
-/// A page of independently accumulated recipient history.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct History {
+pub struct Attempts {
     /// Recipient identity.
     pub result_id: i64,
     /// Administrator-supplied address.
     pub email: String,
     /// Attempt page.
     pub attempts: Vec<Attempt>,
-    /// Event page.
-    pub events: Vec<HistoryEvent>,
     /// Older-attempt continuation.
     #[serde(deserialize_with = "nullable")]
     pub next_attempt: Option<i64>,
+}
+
+/// A page of one participant's events in either reporting mode, without recipient identity.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ParticipantHistory {
+    /// The requested campaign-scoped reference.
+    pub participant: String,
+    /// Event page.
+    pub events: Vec<HistoryEvent>,
     /// Older-event continuation.
     #[serde(deserialize_with = "nullable")]
     pub next_event: Option<i64>,
@@ -249,6 +242,16 @@ pub struct HistoryEvent {
 /// Consistent results snapshot for one campaign, filter and page.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Results {
+    /// Campaign metrics and chart series shared by both reporting modes.
+    #[serde(flatten)]
+    pub summary: ResultSummary,
+    /// Recipient or participant and event pages, tagged with the campaign's reporting mode.
+    #[serde(flatten)]
+    pub rows: ResultRows,
+}
+/// Results metrics that carry no participant identity.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResultSummary {
     /// Whether open counts represent an enabled observation channel.
     pub track_opens: bool,
     /// First observed UTC second per metric, before pagination; absent without valid evidence.
@@ -276,10 +279,6 @@ pub struct Results {
     pub recipient_total: i64,
     /// Matching events before pagination.
     pub event_total: i64,
-    /// Recipient page.
-    pub recipients: Vec<ResultRecipient>,
-    /// Event page.
-    pub events: Vec<ResultEvent>,
     /// Chart intervals.
     pub buckets: Vec<Bucket>,
     /// Cumulative distinct participants per action, independent of pagination.
@@ -288,6 +287,69 @@ pub struct Results {
     pub bucket_seconds: i64,
 }
 
+/// Result pages by reporting mode. A pseudonymous page carries participants by pseudonym and no
+/// recipient identity at all.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "reporting_mode", rename_all = "snake_case")]
+pub enum ResultRows {
+    /// Recipients and events with audience identity.
+    Identified {
+        /// Recipient page.
+        recipients: Vec<ResultRecipient>,
+        /// Event page.
+        events: Vec<ResultEvent>,
+    },
+    /// Participants and events by pseudonym.
+    Pseudonymous {
+        /// Participant page.
+        participants: Vec<ResultParticipant>,
+        /// Event page.
+        events: Vec<PseudonymousEvent>,
+    },
+}
+/// How pseudonymous reporting presents a participant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pseudonym {
+    /// Campaign-scoped random reference; the participant's only selector.
+    pub reference: String,
+    /// One-based position in the campaign's shuffled allocation order.
+    pub number: i64,
+    /// Display label on a reserved, non-deliverable domain; never an address.
+    pub label: String,
+}
+/// Observed counts and delivery for one pseudonymous participant.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResultParticipant {
+    /// The participant's pseudonym.
+    pub participant: Pseudonym,
+    /// Current transport outcome.
+    pub delivery: ruphish_domain::campaign::DeliveryState,
+    /// Observed event counts.
+    pub counts: crate::reporting::Counts,
+}
+/// One effective observation of a pseudonymous campaign; no identity or client metadata.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PseudonymousEvent {
+    /// Whether an operator has changed the event values since creation.
+    pub edited: bool,
+    /// Event identity.
+    pub id: i64,
+    /// The participant, or none for campaign-wide events.
+    #[serde(deserialize_with = "nullable")]
+    pub participant: Option<Pseudonym>,
+    /// Normalized UTC timestamp.
+    pub time: String,
+    /// Event kind.
+    pub kind: ruphish_domain::events::RecordedKind,
+    /// Observation provenance.
+    pub source: ruphish_domain::reporting::Source,
+    /// Presence only, when recorded.
+    #[serde(deserialize_with = "nullable")]
+    pub password_present: Option<bool>,
+    /// Username presence when explicitly recorded.
+    #[serde(deserialize_with = "nullable")]
+    pub username_present: Option<bool>,
+}
 /// Observed counts for one recipient.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResultRecipient {

@@ -1,4 +1,5 @@
 //! Complete campaign, result and summary response contracts.
+use crate::campaign::reads::Pseudonym;
 use crate::nullable;
 use crate::resources::details as resource;
 use serde::{Deserialize, Serialize};
@@ -46,15 +47,70 @@ pub struct Campaign {
     pub page: resource::Resource<resource::Page>,
     /// Frozen sender identity with current transport settings, never the stored password.
     pub smtp: resource::Resource<resource::Profile>,
-    /// Audience snapshots; an empty audience is omitted in this projection.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub results: Vec<Recipient>,
-    /// Committed history; omitted when empty and in creation acknowledgements.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub timeline: Vec<Event>,
-    /// Source groups supplied only in creation acknowledgements.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub groups: Option<Vec<resource::Resource<resource::Group>>>,
+    /// Audience and history, tagged with the campaign's reporting mode.
+    #[serde(flatten)]
+    pub audience: Audience,
+}
+
+/// A campaign's audience and history by reporting mode. The pseudonymous variant has no recipient
+/// identity, public tracking identifier, client metadata or group membership.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "reporting_mode", rename_all = "snake_case")]
+pub enum Audience {
+    /// Recipients and events with audience identity.
+    Identified {
+        /// Audience snapshots; an empty audience is omitted in this projection.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        results: Vec<Recipient>,
+        /// Committed history; omitted when empty and in creation acknowledgements.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        timeline: Vec<Event>,
+        /// Source groups supplied only in creation acknowledgements.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        groups: Option<Vec<resource::Resource<resource::Group>>>,
+    },
+    /// Participants and events by pseudonym.
+    Pseudonymous {
+        /// Participants in allocation order.
+        participants: Vec<Participant>,
+        /// Committed history; omitted when empty and in creation acknowledgements.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        timeline: Vec<ParticipantEvent>,
+    },
+}
+
+/// One pseudonymous participant and its projected engagement status.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Participant {
+    /// The participant's pseudonym.
+    pub participant: Pseudonym,
+    /// Current engagement projection, distinct from delivery state.
+    pub status: String,
+    /// Independent reported flag.
+    pub reported: bool,
+    /// Scheduled send timestamp, or explicitly unknown.
+    #[serde(deserialize_with = "nullable")]
+    pub send_date: Option<String>,
+    /// Last change, or explicitly unknown.
+    #[serde(deserialize_with = "nullable")]
+    pub modified_date: Option<String>,
+}
+
+/// Sanitized event history of a pseudonymous campaign.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ParticipantEvent {
+    /// Owning execution.
+    pub campaign_id: i64,
+    /// The participant, or none for campaign-wide events.
+    #[serde(deserialize_with = "nullable")]
+    pub participant: Option<Pseudonym>,
+    /// Recorded time, or explicitly unknown.
+    #[serde(deserialize_with = "nullable")]
+    pub time: Option<String>,
+    /// Recorded event name.
+    pub message: String,
+    /// Sanitized string-encoded metadata; never participant-entered values.
+    pub details: String,
 }
 
 /// One audience snapshot and its projected engagement status.
@@ -120,6 +176,8 @@ pub struct Summary {
     /// Execution metadata.
     #[serde(flatten)]
     pub metadata: Metadata,
+    /// How this campaign's reporting refers to its participants.
+    pub reporting_mode: ruphish_domain::reporting::Mode,
     /// Audience and progression counts.
     pub stats: Counts,
 }

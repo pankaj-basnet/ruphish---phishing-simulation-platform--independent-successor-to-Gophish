@@ -5,11 +5,11 @@ sidebar:
   order: 22
 ---
 
-Delivery endpoints expose SMTP work independently of participant interactions. Reads require `view_objects`; recovery requires `modify_objects`. Numeric recipient IDs on these paths are internal result-row IDs, not public `rid` tokens.
+Delivery endpoints expose SMTP work independently of participant interactions. Reads require `view_objects`; recovery requires `modify_objects`. Numeric recipient IDs on these paths are internal result-row IDs, not public `rid` tokens. Participant interactions have their own [event history](#get-apicampaignsidparticipantsparticipantevents), addressed by participant reference.
 
 ## GET `/api/campaigns/{id}/delivery`
 
-Read the queue state, attempt summaries, and recent campaign activity.
+Read the queue state and attempt summaries.
 
 **Request:** Query: campaign::request::DeliveryPage. **Response:** `200 OK`, `campaign::reads::Delivery` as `application/json`.
 
@@ -38,6 +38,7 @@ Example response:
     "edited_at": "2026-11-03T12:00:00Z",
     "id": 1,
     "name": "Training campaign",
+    "reporting_mode": "identified",
     "status": "Queued",
     "launch_date": "2030-01-01T00:00:00Z",
     "send_by_date": null,
@@ -71,6 +72,7 @@ Example response:
   "items": [
     {
       "id": 1,
+      "participant": "5f0c6d0e9b7a4c0f8a4be2c1d3f60718",
       "rid": "AbCd1234",
       "email": "ada@example.com",
       "attempt_count": 0,
@@ -87,8 +89,7 @@ Example response:
     "track_opens": false,
     "redirect_url": ""
   },
-  "mailer_enabled": true,
-  "activity": []
+  "mailer_enabled": true
 }
 ```
 
@@ -115,11 +116,11 @@ With `sort`, use `priority`, `email`, `state`, `due`, or `attempt_count`; `order
 | `next_after` | `integer or null` | Next recipient cursor. |
 | `policy` | `Policy or null` | Effective presence-only policy. |
 | `mailer_enabled` | `boolean` | Whether this process runs delivery workers. |
-| `activity` | `Activity[]` | Most recent campaign events. |
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
 | `id` | `integer` | Internal recipient identity. |
+| `participant` | `string or null` | Reference that selects this recipient's event history. Null in a pseudonymous campaign, whose delivery view never connects an address to its participant. |
 | `rid` | `string` | Opaque public recipient identifier. |
 | `email` | `string` | Administrator-supplied recipient address. |
 | `attempt_count` | `integer` | Total persisted attempts. |
@@ -146,7 +147,7 @@ With `sort`, use `priority`, `email`, `state`, `due`, or `attempt_count`; `order
 | blocked | Configuration or policy requires operator action. |
 | cancelled | Further delivery work is cancelled. |
 
-### Attempt and activity fields
+### Attempt fields
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
@@ -160,25 +161,16 @@ With `sort`, use `priority`, `email`, `state`, `due`, or `attempt_count`; `order
 
 Attempt states are `preparing`, `submitting`, `retry`, `accepted`, `failed`, `unknown`, `blocked`, `cancelled`, and `abandoned`. An abandoned preparation never reached an authorized SMTP submission. Attempt timestamps are Unix seconds. `smtp_code` is null when no SMTP reply code was received.
 
-| Attribute | Type | Contract |
-| --- | --- | --- |
-| `client` | `Info or null` | Immutable coarse request categories, when observed. |
-| `id` | `integer` | Event identity. |
-| `time` | `string or null` | Preserved timestamp. |
-| `email` | `string` | Administrator-supplied recipient address. |
-| `message` | `string` | Event kind. |
-| `details` | `string` | Sanitized event metadata, never participant values. |
+## GET `/api/campaigns/{id}/delivery/{recipient_id}/attempts`
 
-## GET `/api/campaigns/{id}/recipients/{recipient_id}/history`
+Read one recipient’s delivery attempts.
 
-Read one recipient’s attempt history and editable event records.
+**Request:** Query: campaign::request::HistoryPage. **Response:** `200 OK`, `campaign::reads::Attempts` as `application/json`.
 
-**Request:** Query: campaign::request::HistoryPage. **Response:** `200 OK`, `campaign::reads::History` as `application/json`.
-
-This independent example shows a recipient whose delivery has completed. Optional `before_attempt` and `before_event` are exclusive cursors; pass the corresponding `next_attempt` and `next_event` values to continue each history.
+This independent example shows a recipient whose delivery has completed. A page holds at most 100 attempts, newest first. Pass `next_attempt` as the optional exclusive cursor `before` to continue.
 
 ```sh
-curl --request GET "$RUPHISH_URL/api/campaigns/1/recipients/1/history" \
+curl --request GET "$RUPHISH_URL/api/campaigns/1/delivery/1/attempts" \
   --header "Authorization: Bearer $RUPHISH_API_KEY"
 ```
 
@@ -199,6 +191,35 @@ Example response:
       "message_id": "<example-message@example.com>"
     }
   ],
+  "next_attempt": null
+}
+```
+
+| Attribute | Type | Contract |
+| --- | --- | --- |
+| `result_id` | `integer` | Recipient identity. |
+| `email` | `string` | Administrator-supplied address. |
+| `attempts` | `Attempt[]` | Attempt page. |
+| `next_attempt` | `integer or null` | Older-attempt continuation. |
+
+## GET `/api/campaigns/{id}/participants/{participant}/events`
+
+Read one participant’s events as editable records.
+
+**Request:** Query: campaign::request::HistoryPage. **Response:** `200 OK`, `campaign::reads::ParticipantHistory` as `application/json`.
+
+`participant` is the reference from the delivery row or, in a pseudonymous campaign, from [results](results-and-exports.md#reporting-mode). It is valid only within its campaign; any other value returns `404`. A page holds at most 100 events, newest first. Pass `next_event` as the optional exclusive cursor `before` to continue.
+
+```sh
+curl --request GET "$RUPHISH_URL/api/campaigns/1/participants/5f0c6d0e9b7a4c0f8a4be2c1d3f60718/events" \
+  --header "Authorization: Bearer $RUPHISH_API_KEY"
+```
+
+Example response:
+
+```json
+{
+  "participant": "5f0c6d0e9b7a4c0f8a4be2c1d3f60718",
   "events": [
     {
       "record": {
@@ -226,18 +247,14 @@ Example response:
       "details": ""
     }
   ],
-  "next_attempt": null,
   "next_event": null
 }
 ```
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
-| `result_id` | `integer` | Recipient identity. |
-| `email` | `string` | Administrator-supplied address. |
-| `attempts` | `Attempt[]` | Attempt page. |
+| `participant` | `string` | The requested reference. |
 | `events` | `HistoryEvent[]` | Event page. |
-| `next_attempt` | `integer or null` | Older-attempt continuation. |
 | `next_event` | `integer or null` | Older-event continuation. |
 
 | Attribute | Type | Contract |
@@ -249,7 +266,7 @@ Example response:
 | `message` | `string` | Event kind. |
 | `details` | `string` | Sanitized metadata. |
 
-Each event’s `record` is the current [editable event record](event-corrections.md#response-fields). Historical event details are sanitized JSON strings.
+Each event’s `record` is the current [editable event record](event-corrections.md#response-fields); its `client` is always null in a pseudonymous campaign. Historical event details are sanitized JSON strings.
 
 ## POST `/api/campaigns/{id}/delivery/{recipient_id}`
 

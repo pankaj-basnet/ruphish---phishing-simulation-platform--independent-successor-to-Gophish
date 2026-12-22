@@ -8,6 +8,11 @@ async fn begin(pool: &sqlx::PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgr
         .await
         .map_err(storage)
 }
+async fn snapshot(pool: &sqlx::PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, Error> {
+    crate::database::postgres::locks::snapshot(pool)
+        .await
+        .map_err(storage)
+}
 async fn commit(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), Error> {
     tx.commit()
         .await

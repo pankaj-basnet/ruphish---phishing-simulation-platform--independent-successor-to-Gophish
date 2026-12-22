@@ -52,7 +52,7 @@ async fn event_rows_are_mutated_deleted_and_persisted_without_audit_tables() {
             .change_event(
                 OWNER,
                 10,
-                11,
+                &who(11),
                 change(
                     "rollback",
                     Some(104),
@@ -80,19 +80,17 @@ async fn event_rows_are_mutated_deleted_and_persisted_without_audit_tables() {
     let reopened = support::DatabaseFixture::open(&path).await.unwrap();
     let events = reopened
         .campaigns()
-        .recipient_history(OWNER, 10, 11, None, None)
+        .participant_events(OWNER, 10, &who(11), None)
         .await
         .unwrap()
         .events;
-    assert!(!events.iter().any(|e| e.id == 101));
+    assert!(!events.iter().any(|e| e.record.id == 101));
     assert!(
         events
             .iter()
-            .find(|e| e.id == 102)
+            .find(|e| e.record.id == 102)
             .unwrap()
             .record
-            .as_ref()
-            .unwrap()
             .edited
     );
     reopened.close().await;
@@ -150,10 +148,14 @@ async fn event_schema_reopens_with_lf_and_crlf_without_rewriting_history() {
         );
         let history = reopened
             .campaigns()
-            .recipient_history(OWNER, 10, 11, None, None)
+            .participant_events(OWNER, 10, &who(11), None)
             .await
             .unwrap();
-        let mut ids = history.events.iter().map(|e| e.id).collect::<Vec<_>>();
+        let mut ids = history
+            .events
+            .iter()
+            .map(|e| e.record.id)
+            .collect::<Vec<_>>();
         ids.sort_unstable();
         assert_eq!(ids, [101, 102, 103, 104, 105]);
         reopened.close().await;

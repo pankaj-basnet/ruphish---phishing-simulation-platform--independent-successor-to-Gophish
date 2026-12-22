@@ -166,8 +166,12 @@ fn read(base: &str, path: &str) -> Value {
         let snapshot: ruphish_contracts::campaign::reads::Delivery =
             serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(snapshot).unwrap(), value);
-    } else if route.ends_with("/history") {
-        let snapshot: ruphish_contracts::campaign::reads::History =
+    } else if route.ends_with("/attempts") {
+        let snapshot: ruphish_contracts::campaign::reads::Attempts =
+            serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), value);
+    } else if route.contains("/participants/") {
+        let snapshot: ruphish_contracts::campaign::reads::ParticipantHistory =
             serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(snapshot).unwrap(), value);
     }
@@ -204,6 +208,10 @@ fn normalize(value: &mut Value) {
                     track_opens, true,
                     "inherited campaigns default to enabled tracking"
                 );
+            }
+            // Gophish has no reporting mode; every campaign it knows is identified.
+            if let Some(mode) = object.remove("reporting_mode") {
+                assert_eq!(mode, "identified");
             }
             for (key, value) in object.iter_mut() {
                 if matches!(key.as_str(), "created_date" | "modified_date" | "time")
@@ -657,14 +665,19 @@ fn executable_launch_delivers_personalized_mail_once_and_persists_acceptance_acr
     let recipient = state["items"][0]["id"].as_i64().unwrap();
     let history = read(
         &base,
-        &format!("/api/campaigns/{id}/recipients/{recipient}/history"),
+        &format!("/api/campaigns/{id}/delivery/{recipient}/attempts"),
     );
     assert_eq!(history["attempts"].as_array().unwrap().len(), 1);
     assert_eq!(history["attempts"][0]["state"], "accepted");
     assert!(history["attempts"][0]["finished"].is_number());
     assert!(mail.contains(history["attempts"][0]["message_id"].as_str().unwrap()));
-    assert_eq!(history["events"][0]["message"], "Email Sent");
-    assert!(history["events"][0]["at"].is_number());
+    let participant = state["items"][0]["participant"].as_str().unwrap();
+    let observed = read(
+        &base,
+        &format!("/api/campaigns/{id}/participants/{participant}/events"),
+    );
+    assert_eq!(observed["events"][0]["message"], "Email Sent");
+    assert!(observed["events"][0]["at"].is_number());
     assert_eq!(
         read(&base, &format!("/api/campaigns/{id}/summary"))["stats"]["sent"],
         1
@@ -1448,9 +1461,17 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
     let view = read(&base, &endpoint);
     let a = view["items"][0]["id"].as_i64().unwrap();
     let b = view["items"][1]["id"].as_i64().unwrap();
-    let history_path = format!("/api/campaigns/{id}/recipients/{a}/history");
-    let empty = read(&base, &history_path);
+    let participant = |row: usize| {
+        let reference = view["items"][row]["participant"].as_str().unwrap();
+        format!("/api/campaigns/{id}/participants/{reference}/events")
+    };
+    let attempts_path = format!("/api/campaigns/{id}/delivery/{a}/attempts");
+    let events_path = participant(0);
+    let bob_events_path = participant(1);
+    let empty = read(&base, &attempts_path);
     assert_eq!(empty["attempts"], json!([]));
+    assert!(empty["next_attempt"].is_null());
+    let empty = read(&base, &events_path);
     assert_eq!(empty["events"], json!([]));
     assert!(empty["next_event"].is_null());
     sql(
@@ -1498,11 +1519,13 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
         SELECT {id},l.participant_id,'2030-05-01T10:25:00Z','email_opened','' FROM n JOIN results r ON r.campaign_id={id} AND r.email='bob@example.test' JOIN ruphish_participant_recipients l ON l.result_id=r.id;"#
         ),
     );
-    let first = read(&base, &history_path);
-    assert_eq!(first["email"], "alice@example.test");
-    assert_eq!(first["attempts"].as_array().unwrap().len(), 100);
+    let first_attempts = read(&base, &attempts_path);
+    assert_eq!(first_attempts["email"], "alice@example.test");
+    assert_eq!(first_attempts["attempts"].as_array().unwrap().len(), 100);
+    assert_eq!(first_attempts["attempts"][0]["generation"], 105);
+    let first = read(&base, &events_path);
     assert_eq!(first["events"].as_array().unwrap().len(), 100);
-    assert_eq!(first["attempts"][0]["generation"], 105);
+    assert!(!first.to_string().contains("alice@example.test"));
     assert!(!first.to_string().contains("participant-secret-canary"));
     assert!(
         first["events"]
@@ -1515,22 +1538,23 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
         serde_json::from_str::<Value>(first["events"][0]["details"].as_str().unwrap()).unwrap(),
         json!({"password_present":true})
     );
+    let older_attempts = read(
+        &base,
+        &format!("{attempts_path}?before={}", first_attempts["next_attempt"]),
+    );
+    assert_eq!(older_attempts["attempts"].as_array().unwrap().len(), 5);
+    assert!(older_attempts["next_attempt"].is_null());
     let older = read(
         &base,
-        &format!(
-            "{history_path}?before_attempt={}&before_event={}",
-            first["next_attempt"], first["next_event"]
-        ),
+        &format!("{events_path}?before={}", first["next_event"]),
     );
-    assert_eq!(older["attempts"].as_array().unwrap().len(), 5);
     assert_eq!(older["events"].as_array().unwrap().len(), 5);
-    assert!(older["next_attempt"].is_null());
     assert!(older["next_event"].is_null());
-    let attempt_ids: Vec<_> = first["attempts"]
+    let attempt_ids: Vec<_> = first_attempts["attempts"]
         .as_array()
         .unwrap()
         .iter()
-        .chain(older["attempts"].as_array().unwrap())
+        .chain(older_attempts["attempts"].as_array().unwrap())
         .map(|a| a["generation"].as_i64().unwrap())
         .collect();
     assert_eq!(attempt_ids, (1..=105).rev().collect::<Vec<_>>());
@@ -1545,11 +1569,9 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
     let view = read(&base, &endpoint);
     assert_eq!(view["items"][0]["attempt_count"], 105);
     assert_eq!(view["items"][0]["attempts"].as_array().unwrap().len(), 100);
-    let bob = read(
-        &base,
-        &format!("/api/campaigns/{id}/recipients/{b}/history"),
-    );
+    let bob = read(&base, &format!("/api/campaigns/{id}/delivery/{b}/attempts"));
     assert_eq!(bob["attempts"], json!([]));
+    let bob = read(&base, &bob_events_path);
     assert_eq!(bob["events"].as_array().unwrap().len(), 100);
     assert!(
         bob["events"]
@@ -1558,46 +1580,52 @@ fn campaign_context_and_recipient_history_are_complete_bounded_and_shared() {
             .iter()
             .all(|e| e["message"] == "Email Opened")
     );
-    let exhausted = read(
-        &base,
-        &format!("{history_path}?before_attempt=0&before_event=0"),
-    );
+    let exhausted = read(&base, &format!("{attempts_path}?before=0"));
     assert_eq!(exhausted["attempts"], json!([]));
+    let exhausted = read(&base, &format!("{events_path}?before=0"));
     assert_eq!(exhausted["events"], json!([]));
-    let anonymous = client()
-        .get(format!("{base}{history_path}"))
+    let status = |path: &str, token: Option<&str>| {
+        let request = client().get(format!("{base}{path}"));
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
         .send()
-        .unwrap();
-    assert_eq!(anonymous.status(), 401);
-    let missing = client()
-        .get(format!(
-            "{base}/api/campaigns/{id}/recipients/999999/history"
-        ))
-        .bearer_auth("synthetic-bootstrap-token")
-        .send()
-        .unwrap();
-    assert_eq!(missing.status(), 404);
+        .unwrap()
+        .status()
+    };
+    let admin = Some("synthetic-bootstrap-token");
+    for path in [&attempts_path, &events_path] {
+        assert_eq!(status(path, None), 401, "{path}");
+    }
+    for missing in [
+        format!("/api/campaigns/{id}/delivery/999999/attempts"),
+        format!("/api/campaigns/{id}/participants/{:032x}/events", 0),
+        // A recipient id or address is not a participant reference.
+        format!("/api/campaigns/{id}/participants/{a}/events"),
+        format!("/api/campaigns/{id}/participants/alice@example.test/events"),
+        // The combined recipient history was replaced by the two routes above.
+        format!("/api/campaigns/{id}/recipients/{a}/history"),
+    ] {
+        assert_eq!(status(&missing, admin), 404, "{missing}");
+    }
     body["name"] = json!("Another campaign");
     let second = post(&base, "/api/campaigns/", &body);
-    let mismatch = client()
-        .get(format!(
-            "{base}/api/campaigns/{}/recipients/{a}/history",
-            second["id"]
-        ))
-        .bearer_auth("synthetic-bootstrap-token")
-        .send()
-        .unwrap();
-    assert_eq!(mismatch.status(), 404);
+    for path in [&attempts_path, &events_path] {
+        let mismatch = path.replacen(
+            &format!("/campaigns/{id}/"),
+            &format!("/campaigns/{}/", second["id"]),
+            1,
+        );
+        assert_eq!(status(&mismatch, admin), 404, "{mismatch}");
+    }
     sql(
         directory.path(),
         "INSERT INTO users(username,hash,api_key,role_id,password_change_required,account_locked) SELECT 'history-owner',hash,'history-owner-key',role_id,0,0 FROM users WHERE id=1; UPDATE templates SET user_id=2; UPDATE pages SET user_id=2; UPDATE smtp SET user_id=2;",
     );
-    let foreign = client()
-        .get(format!("{base}{history_path}"))
-        .bearer_auth("history-owner-key")
-        .send()
-        .unwrap();
-    assert_eq!(foreign.status(), 200);
+    for path in [&attempts_path, &events_path] {
+        assert_eq!(status(path, Some("history-owner-key")), 200, "{path}");
+    }
     let detached = read(&base, &endpoint);
     // Source ownership changes cannot rewrite the original campaign's saved context.
     assert_eq!(detached["campaign"]["template"]["name"], "Mail");

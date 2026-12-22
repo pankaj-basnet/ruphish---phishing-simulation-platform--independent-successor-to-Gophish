@@ -288,7 +288,7 @@ pub(super) async fn exercise(
     assert!(!launched.policy.as_ref().unwrap().track_opens);
     assert_eq!(launched.id, b.unwrap().id);
     assert_eq!(store.list(actor).await.unwrap().len(), 1);
-    assert_eq!(launched.results.len(), 1);
+    assert_eq!(launched.results().len(), 1);
     assert_eq!(
         store.draft(actor, id).await.unwrap().campaign_id,
         Some(launched.id)

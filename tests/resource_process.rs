@@ -1790,7 +1790,10 @@ fn json_requests_reject_positional_group_writes_and_oversized_event_bodies() {
         assert_eq!(current, saved);
     }
     let oversized = client
-        .post(format!("{base}/api/campaigns/1/recipients/1/events"))
+        .post(format!(
+            "{base}/api/campaigns/1/participants/{:032x}/events",
+            1
+        ))
         .bearer_auth("synthetic-bootstrap-token")
         .header("Content-Type", "application/json")
         .body(" ".repeat(4097))

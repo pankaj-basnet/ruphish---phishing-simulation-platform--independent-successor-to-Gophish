@@ -80,7 +80,10 @@ pub async fn contract(db: &Database, actor: auth::Identity, campaign: i64, recip
         .unwrap();
     assert_eq!(ordinary.audience, 1);
     assert_eq!(ordinary.recipient_total, 1);
-    assert_eq!(ordinary.recipients[0].id, recipient);
+    assert_eq!(
+        ordinary.rows.identified().unwrap().0[0].subject.id,
+        recipient
+    );
     let boundary = reporting::Filter {
         limit: 200,
         offset: 1_000_000,
@@ -100,8 +103,8 @@ pub async fn contract(db: &Database, actor: auth::Identity, campaign: i64, recip
         "filters do not change the campaign audience"
     );
     assert_eq!(empty.recipient_total, 0);
-    assert!(empty.recipients.is_empty());
-    assert!(empty.events.is_empty());
+    assert!(empty.rows.identified().unwrap().0.is_empty());
+    assert!(empty.rows.identified().unwrap().1.is_empty());
     assert!(
         matches!(
             db.reporting()

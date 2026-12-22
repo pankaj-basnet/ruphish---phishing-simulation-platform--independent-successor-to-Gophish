@@ -27,12 +27,19 @@ fn fetch(
     api: Api,
     campaign: StoredValue<String>,
     result: i64,
+    row: Signal<Option<DeliveryRow>>,
     history: RwSignal<History>,
     older: bool,
 ) {
+    // Only an identified campaign's delivery rows name the participant whose events belong here.
+    let Some(participant) =
+        row.with_untracked(|row| row.as_ref().map(|row| row.participant.clone()))
+    else {
+        return;
+    };
     let mut request = None;
     history.update(|h| request = h.begin(older));
-    let Some((request, query)) = request else {
+    let Some((request, page)) = request else {
         return;
     };
     let previous_newest = history.with_untracked(|h| h.events.last_key_value().map(|(id, _)| *id));
@@ -52,35 +59,58 @@ fn fetch(
     };
     tasks.spawn(async move {
         let read = async {
-            let path = format!(
-                "/api/campaigns/{}/recipients/{result}/history",
-                campaign.get_value()
-            );
-            let mut value: ruphish_contracts::campaign::reads::History =
-                api.read(&format!("{path}{query}")).await?;
-            if value.result_id != result {
-                return Err(api.invalid_read_err());
-            }
-            let gap = value
-                .events
-                .iter()
-                .map(|e| e.id)
-                .min()
-                .zip(previous_newest)
-                .is_some_and(|(oldest, previous)| oldest > previous);
-            // Revalidate already loaded pages by their saved IDs. A burst of new
-            // observations cannot turn a refresh into an unbounded history walk.
-            for cursor in cursors {
-                let page: ruphish_contracts::campaign::reads::History = api
-                    .read(&format!("{path}?before_attempt=0&before_event={cursor}"))
+            let campaign = campaign.get_value();
+            let before = |cursor: Option<i64>| {
+                cursor
+                    .map(|cursor| format!("?before={cursor}"))
+                    .unwrap_or_default()
+            };
+            let mut value =
+                json!({"attempts":[],"events":[],"next_attempt":null,"next_event":null});
+            if !older || page.attempt.is_some() {
+                let read: ruphish_contracts::campaign::reads::Attempts = api
+                    .read(&format!(
+                        "/api/campaigns/{campaign}/delivery/{result}/attempts{}",
+                        before(page.attempt)
+                    ))
                     .await?;
-                if page.result_id != result {
+                if read.result_id != result {
                     return Err(api.invalid_read_err());
                 }
-                value.events.extend(page.events);
+                value["attempts"] =
+                    serde_json::to_value(read.attempts).map_err(|_| api.invalid_read_err())?;
+                value["next_attempt"] = read.next_attempt.into();
             }
-            let mut value = serde_json::to_value(value).map_err(|_| api.invalid_read_err())?;
-            value["refresh_event_gap"] = gap.into();
+            if let Some(participant) = participant
+                && (!older || page.event.is_some())
+            {
+                let path = format!("/api/campaigns/{campaign}/participants/{participant}/events");
+                let read = async |cursor: Option<i64>| {
+                    let read: ruphish_contracts::campaign::reads::ParticipantHistory =
+                        api.read(&format!("{path}{}", before(cursor))).await?;
+                    if read.participant != participant {
+                        return Err(api.invalid_read_err());
+                    }
+                    Ok(read)
+                };
+                let newest = read(page.event).await?;
+                let mut events = newest.events;
+                let gap = events
+                    .iter()
+                    .map(|e| e.id)
+                    .min()
+                    .zip(previous_newest)
+                    .is_some_and(|(oldest, previous)| oldest > previous);
+                // Revalidate already loaded pages by their saved IDs. A burst of new
+                // observations cannot turn a refresh into an unbounded history walk.
+                for cursor in cursors {
+                    events.extend(read(Some(cursor)).await?.events);
+                }
+                value["events"] =
+                    serde_json::to_value(events).map_err(|_| api.invalid_read_err())?;
+                value["next_event"] = newest.next_event.into();
+                value["refresh_event_gap"] = gap.into();
+            }
             Ok(value)
         }
         .await;
@@ -328,13 +358,15 @@ pub(crate) fn recipient_detail(
             }
         });
     });
+    let participant =
+        Memo::new(move |_| row.with(|row| row.as_ref().and_then(|row| row.participant.clone())));
     let attempts = Memo::new(move |_| history.with(|h| h.attempts.clone()));
     let copy_message = RwSignal::new(String::new());
     let open = Memo::new(move |_| history.with(|h| h.open));
     Effect::new(move |_| {
         row.track();
         if open.get() && history.with_untracked(|h| h.error.is_none()) {
-            fetch(tasks, api, campaign, result, history, false);
+            fetch(tasks, api, campaign, result, row, history, false);
         }
     });
     view! {
@@ -350,7 +382,9 @@ pub(crate) fn recipient_detail(
                         )
                     }}
                 </span>
-                <Show when=crate::campaigns::pages::editable>
+                <Show when=move || {
+                    crate::campaigns::pages::editable() && participant.with(Option::is_some)
+                }>
                     <ActionButton
                         disabled=Signal::derive(move || !history.with(History::has_loaded))
                         on_click=move |_| { editing.set(true) }
@@ -369,15 +403,18 @@ pub(crate) fn recipient_detail(
                     api,
                     campaign,
                     result,
+                    row,
                     history,
                     history.get_untracked().retry_older,
                 ))
             >
                 <div class="recipient-history-columns">
-                    <section>
-                        <h4>{tr!(ui.result_history)}</h4>
-                        {crate::campaigns::events::table::timeline(history)}
-                    </section>
+                    <Show when=move || participant.with(Option::is_some)>
+                        <section>
+                            <h4>{tr!(ui.result_history)}</h4>
+                            {crate::campaigns::events::table::timeline(history)}
+                        </section>
+                    </Show>
                     <section class="recipient-attempts">
                         <h4>{tr!(ui.delivery_attempts)}</h4>
                         <Show when=move || {
@@ -418,13 +455,17 @@ pub(crate) fn recipient_detail(
                                 {tr!(ui.close)}
                             </ActionButton>
                         </div>
-                        {crate::campaigns::events::table::table(
-                            api,
-                            campaign,
-                            result,
-                            history,
-                            editor,
-                        )}
+                        {move || {
+                            participant
+                                .get()
+                                .map(|participant| crate::campaigns::events::table::table(
+                                    api,
+                                    campaign,
+                                    participant,
+                                    history,
+                                    editor,
+                                ))
+                        }}
                         <Show when=move || {
                             history.with(|h| h.next_event.is_some() || h.next_attempt.is_some())
                         }>
@@ -433,7 +474,15 @@ pub(crate) fn recipient_detail(
                                     locked.get() || editor.with(|s| s.draft.is_some())
                                         || history.with(History::loading)
                                 })
-                                on_click=move |_| fetch(tasks, api, campaign, result, history, true)
+                                on_click=move |_| fetch(
+                                    tasks,
+                                    api,
+                                    campaign,
+                                    result,
+                                    row,
+                                    history,
+                                    true,
+                                )
                             >
                                 {tr!(ui.load_earlier_history)}
                             </ActionButton>
@@ -446,7 +495,7 @@ pub(crate) fn recipient_detail(
                     <ActionButton
                         kind="button"
                         disabled=Signal::derive(move || history.with(History::loading))
-                        on_click=move |_| fetch(tasks, api, campaign, result, history, true)
+                        on_click=move |_| fetch(tasks, api, campaign, result, row, history, true)
                     >
                         {tr!(ui.load_earlier_history)}
                     </ActionButton>

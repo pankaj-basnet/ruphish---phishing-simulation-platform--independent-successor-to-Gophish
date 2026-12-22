@@ -2,6 +2,10 @@
 use super::mailbox;
 use super::*;
 use sqlx::Row;
+/// Event route of an audience row inserted by [`seed`], whose participant reference is its id.
+fn participant_events(campaign: i64, recipient: i64) -> String {
+    format!("/api/campaigns/{campaign}/participants/{recipient:032x}/events")
+}
 fn request(
     client: &reqwest::blocking::Client,
     base: &str,
@@ -67,7 +71,7 @@ fn engagement_corrections_never_change_delivery_failure_counts() {
         (summary["stats"]["error"].clone(), listed, overview)
     };
     assert_eq!(failures(&api), (json!(1), json!(1), json!(1)));
-    let path = "/api/campaigns/93/recipients/93/events";
+    let path = &participant_events(93, 93);
     for change in [
         // Engagement is recorded for the failed recipient and the accepted one alike.
         json!({"request_id":"failure-add-submission","event_id":null,"revision":0,"action":"add","value":{"kind":"form_submitted","time":"2026-06-02T00:00:00Z","presence":{"password_present":true}}}),
@@ -89,7 +93,7 @@ fn engagement_corrections_never_change_delivery_failure_counts() {
             &api,
             &base,
             reqwest::Method::POST,
-            "/api/campaigns/93/recipients/94/events",
+            &participant_events(93, 94),
             Some(&accepted)
         )
         .status(),
@@ -118,6 +122,155 @@ fn engagement_corrections_never_change_delivery_failure_counts() {
     process.stop();
 }
 
+/// A pseudonymous campaign over the real executable: every report stays useful, and neither a
+/// response, an error nor the log names a person behind a participant.
+#[test]
+fn pseudonymous_campaigns_report_over_http_without_identity() {
+    const IDENTITY: [&str; 7] = [
+        "zebra-ada@identity-marker.test",
+        "zebra-bob@identity-marker.test",
+        "Zebraname",
+        "Marker-Position",
+        "marker-rid-ada",
+        "marker-rid-bob",
+        "firefox",
+    ];
+    let directory = workspace();
+    write_config(directory.path(), &configuration());
+    let mut process = Process::start(directory.path(), "admin");
+    let base = format!("http://{}", process.ready()["admin"].as_str().unwrap());
+    super::auth_process::setup(&super::auth_process::browser(), &base);
+    seed(
+        directory.path(),
+        "INSERT INTO users(id,username,api_key,role_id,password_change_required,account_locked) SELECT 2,'reader','reader-key',id,0,0 FROM roles WHERE slug='viewer'; INSERT INTO ruphish_auth_state VALUES(2,0); INSERT INTO campaigns(id,user_id,name,status,created_date,launch_date,send_by_date,completed_date,url) VALUES(95,1,'Pseudonymous','In progress','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','0001-01-01T00:00:00Z','0001-01-01T00:00:00Z','https://training.example.test'); INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url,reporting_mode) VALUES(95,'','pseudonymous'); INSERT INTO results(id,campaign_id,user_id,r_id,email,first_name,last_name,position) VALUES(951,95,1,'marker-rid-ada','zebra-ada@identity-marker.test','Ada','Zebraname','Marker-Position'),(952,95,1,'marker-rid-bob','zebra-bob@identity-marker.test','Bob','Zebraname','Marker-Position');",
+    );
+    database(
+        directory.path(),
+        r#"UPDATE campaigns SET frozen_content='{"template":{"id":1,"name":"Email","revision":1,"modified_date":"","content":{"subject":"","text":"Training","html":"","envelope_sender":"","attachments":[]}},"page":{"id":1,"name":"Page","revision":1,"modified_date":"","content":{"html":"<p>Training</p>","redirect_url":""}},"sender":{"id":1,"name":"Sender","revision":1,"modified_date":"","content":{"from_address":"training@example.test","headers":[]}},"learning_html":null}' WHERE id=95; INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,client,source) SELECT v.id,95,l.participant_id,v.time,v.kind,'{}',v.client,v.source FROM (SELECT 961 AS id,951 AS result,'2026-06-01T00:00:00Z' AS time,'email_sent' AS kind,NULL AS client,'application' AS source UNION ALL SELECT 962,951,'2026-06-01T00:01:00Z','link_clicked','{"browser":"firefox","os":"linux","device":"desktop"}','public' UNION ALL SELECT 963,952,'2026-06-01T00:02:00Z','email_sent',NULL,'application') v JOIN ruphish_participant_recipients l ON l.result_id=v.result;"#,
+    );
+    let api = client();
+    let ada = participant_events(95, 951);
+    let fetch = |token: &str, path: &str| {
+        let response = api
+            .get(format!("{base}{path}"))
+            .bearer_auth(token)
+            .send()
+            .unwrap();
+        (response.status().as_u16(), response.text().unwrap())
+    };
+    for token in ["synthetic-bootstrap-token", "reader-key"] {
+        for path in [
+            "/api/campaigns/",
+            "/api/campaigns/95",
+            "/api/campaigns/95/summary",
+            "/api/campaigns/95/context",
+            "/api/campaigns/95/results",
+            "/api/campaigns/95/results?search=participant-1",
+            "/api/campaigns/95/draft",
+            "/api/campaigns/summary",
+            "/api/campaigns/overview",
+            "/api/campaigns/directory",
+            "/api/overview",
+            &ada,
+        ] {
+            let (status, body) = fetch(token, path);
+            assert_eq!(status, 200, "{path}: {body}");
+            for identity in IDENTITY {
+                assert!(!body.contains(identity), "{identity} in {path}: {body}");
+            }
+        }
+    }
+
+    // The same campaign still reports who did what, when, by pseudonym.
+    let details = get(&api, &base, "/api/campaigns/95");
+    assert_eq!(details["reporting_mode"], "pseudonymous");
+    assert!(details.get("results").is_none() && details.get("groups").is_none());
+    let first = &details["participants"][0];
+    assert_eq!(
+        first["participant"]["label"],
+        "participant-1@pseudonymous.invalid"
+    );
+    assert_eq!(first["participant"]["reference"], format!("{:032x}", 951));
+    assert_eq!(first["status"], "Clicked Link");
+    let results = get(&api, &base, "/api/campaigns/95/results");
+    assert_eq!(results["totals"]["clicked"], 1);
+    let history = get(&api, &base, &ada);
+    assert_eq!(history["events"][0]["time"], "2026-06-01T00:01:00Z");
+    assert!(history["events"][0]["record"]["client"].is_null());
+
+    // Operating the delivery still needs the address; it leads to no participant.
+    let delivery = get(&api, &base, "/api/campaigns/95/delivery");
+    assert_eq!(delivery["items"][0]["email"], IDENTITY[0]);
+    assert!(
+        delivery["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["participant"].is_null())
+    );
+    assert!(!delivery.to_string().contains(&format!("{:032x}", 951)));
+
+    // Identity selects nothing and is not repeated in a refusal.
+    let nothing = get(&api, &base, "/api/campaigns/95/results?search=Zebraname");
+    assert_eq!(nothing["recipient_total"], 0);
+    for (path, expected) in [
+        ("/api/campaigns/95/results?recipient=951".to_owned(), 400),
+        ("/api/campaigns/95/results?sort=email".to_owned(), 400),
+        (
+            "/api/campaigns/95/export?format=csv&scope=recipients".to_owned(),
+            400,
+        ),
+        ("/api/campaigns/95/export?format=json".to_owned(), 400),
+        (participant_events(95, 1), 404),
+        (
+            format!("/api/campaigns/95/participants/{}/events", IDENTITY[0]),
+            404,
+        ),
+        (
+            format!("/api/campaigns/95/participants/{}/events", IDENTITY[4]),
+            404,
+        ),
+    ] {
+        let (status, body) = fetch("synthetic-bootstrap-token", &path);
+        assert_eq!(status, expected, "{path}: {body}");
+        for identity in IDENTITY {
+            assert!(!body.contains(identity), "{identity} in {path}: {body}");
+        }
+    }
+
+    // A correction works by reference and answers without client categories. A viewer cannot.
+    let change = json!({"request_id":"pseudonymous-correction-1","event_id":962,"revision":0,"action":"edit","value":{"kind":"email_reported","time":"2026-06-02T00:00:00Z","presence":{}}});
+    let denied = api
+        .post(format!("{base}{ada}"))
+        .bearer_auth("reader-key")
+        .json(&change)
+        .send()
+        .unwrap();
+    assert_eq!(denied.status(), 403);
+    let corrected = request(&api, &base, reqwest::Method::POST, &ada, Some(&change));
+    assert_eq!(corrected.status(), 200);
+    let corrected = corrected.text().unwrap();
+    assert!(corrected.contains("email_reported") && !corrected.contains("firefox"));
+
+    // An unreadable participant fails without falling back to the identity behind it.
+    database(
+        directory.path(),
+        "UPDATE ruphish_participants SET reference='ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ' WHERE campaign_id=95 AND id=(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=951);",
+    );
+    for path in ["/api/campaigns/95", "/api/campaigns/95/results"] {
+        let (status, body) = fetch("synthetic-bootstrap-token", path);
+        assert_eq!(status, 500, "{path}: {body}");
+        for identity in IDENTITY {
+            assert!(!body.contains(identity), "{identity} in {path}: {body}");
+        }
+    }
+    process.stop();
+    let output = process.output();
+    for identity in &IDENTITY[..6] {
+        assert!(!output.contains(identity), "{identity} in the log");
+    }
+}
+
 #[test]
 fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_restart() {
     let directory = workspace();
@@ -135,7 +288,7 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
         "INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) VALUES(901,91,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=91),'2026-06-01T00:00:00Z','link_clicked','{}','public'),(902,91,(SELECT participant_id FROM ruphish_participant_recipients WHERE result_id=91),'2026-06-01T00:00:01Z','email_sent','{}','application');",
     );
     let api = client();
-    let path = "/api/campaigns/91/recipients/91/events";
+    let path = &participant_events(91, 91);
     let change = json!({"request_id":"http-event-correction-1","event_id":901,"revision":0,"action":"edit","value":{"kind":"form_submitted","time":"2026-06-02T03:00:00+03:00","presence":{"username_present":false,"password_present":true}}});
     assert_eq!(
         api.post(format!("{base}{path}"))
@@ -217,7 +370,7 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
         .unwrap();
     assert_eq!(submission["username_present"], false);
     assert_eq!(submission["password_present"], true);
-    let history = get(&api, &base, "/api/campaigns/91/recipients/91/history");
+    let history = get(&api, &base, path);
     let event = history["events"]
         .as_array()
         .unwrap()
@@ -262,7 +415,7 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
             &api,
             &base,
             reqwest::Method::GET,
-            "/api/campaigns/91/recipients/91/events/901",
+            &format!("{path}/901"),
             None
         )
         .status(),
@@ -285,7 +438,7 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
     let impersonated = super::auth_process::bootstrap(&browser, &base);
     let other_change = json!({"request_id":"impersonated-correction-key","event_id":903,"revision":0,"action":"delete","value":null});
     let corrected = browser
-        .post(format!("{base}/api/campaigns/92/recipients/92/events"))
+        .post(format!("{base}{}", participant_events(92, 92)))
         .header("origin", &base)
         .header("x-csrf-token", impersonated["csrf_token"].as_str().unwrap())
         .json(&other_change)
@@ -293,7 +446,7 @@ fn event_edits_share_access_and_enforce_csrf_closed_metadata_and_replay_after_re
         .unwrap();
     assert_eq!(corrected.status(), 200, "{}", corrected.text().unwrap());
     let history: Value = api
-        .get(format!("{base}/api/campaigns/92/recipients/92/history"))
+        .get(format!("{base}{}", participant_events(92, 92)))
         .bearer_auth("other-event-key")
         .send()
         .unwrap()
@@ -1366,22 +1519,21 @@ fn consolidated_campaign_reads_share_identity_scope_and_bounded_history() {
     assert_eq!(results["totals"]["clicked"], 105);
     assert_eq!(results["unique"]["clicked"], 1);
     assert_eq!(results["events"].as_array().unwrap().len(), 1);
-    let history = get(&client, &base, "/api/campaigns/91/recipients/91/history");
+    let events_path = participant_events(91, 91);
+    let history = get(&client, &base, &events_path);
     let events = history["events"].as_array().unwrap();
     assert_eq!(events.len(), 100);
     let older = get(
         &client,
         &base,
-        &format!(
-            "/api/campaigns/91/recipients/91/history?before_event={}",
-            history["next_event"]
-        ),
+        &format!("{events_path}?before={}", history["next_event"]),
     );
     assert_eq!(older["events"].as_array().unwrap().len(), 5);
     for path in [
         "/api/campaigns/91/context",
         "/api/campaigns/91/results",
-        "/api/campaigns/91/recipients/91/history",
+        "/api/campaigns/91/delivery/91/attempts",
+        &events_path,
     ] {
         assert_eq!(
             client.get(format!("{base}{path}")).send().unwrap().status(),
@@ -1398,7 +1550,8 @@ fn consolidated_campaign_reads_share_identity_scope_and_bounded_history() {
         );
     }
     for path in [
-        "/api/campaigns/91/recipients/92/history",
+        "/api/campaigns/91/delivery/92/attempts",
+        &participant_events(91, 92),
         "/api/campaigns/999/context",
         "/api/campaigns/91/results?recipient=92",
     ] {

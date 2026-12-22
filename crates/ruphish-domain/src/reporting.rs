@@ -71,17 +71,18 @@ pub fn valid_window(from: Option<i64>, until: Option<i64>, limit: usize) -> bool
     (1..=200).contains(&limit) && !matches!((from, until), (Some(a), Some(b)) if a >= b)
 }
 
-/// Stable recipient columns accepted by analysis and export APIs.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
+/// Stable recipient columns accepted by analysis and export APIs. Identity columns belong to
+/// one reporting mode: `Email` and `Name` to identified campaigns, `Participant` to
+/// pseudonymous campaigns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecipientSort {
     /// Audience email address.
-    #[default]
     Email,
     /// Audience display name.
     Name,
+    /// Participant number in allocation order.
+    Participant,
     /// Current delivery state.
     Delivery,
     /// Recorded SMTP acceptances.
@@ -94,6 +95,23 @@ pub enum RecipientSort {
     Submitted,
     /// Recorded reports, excluding undated historical flags.
     Reported,
+}
+impl RecipientSort {
+    /// Whether this column exists in reports of `mode`.
+    pub const fn available(self, mode: Mode) -> bool {
+        match self {
+            Self::Email | Self::Name => matches!(mode, Mode::Identified),
+            Self::Participant => matches!(mode, Mode::Pseudonymous),
+            _ => true,
+        }
+    }
+    /// The identity column a report of `mode` is ordered by when no column is requested.
+    pub const fn default_for(mode: Mode) -> Self {
+        match mode {
+            Mode::Identified => Self::Email,
+            Mode::Pseudonymous => Self::Participant,
+        }
+    }
 }
 
 /// Explicit ordering direction, shared by browser tables and API queries.
@@ -127,7 +145,8 @@ pub enum EventSort {
 }
 
 /// How a campaign's reporting refers to its participants, fixed when the audience is created.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// Reporting may resolve a participant to the recipient it was allocated for.
     #[default]
@@ -214,6 +233,24 @@ impl ParticipantReference {
     /// Canonical stored form.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// How pseudonymous reporting presents a participant: its stored reference and its position in
+/// the campaign's allocation order. Allocation is shuffled, so the number reveals nothing about
+/// the audience order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pseudonym {
+    /// Campaign-scoped random reference.
+    pub reference: ParticipantReference,
+    /// One-based position in allocation order, stable for the campaign.
+    pub number: i64,
+}
+impl Pseudonym {
+    /// Display label in address form on a reserved, non-deliverable domain, so a copied label
+    /// can never reach a mailbox. It is presentation only, never an address field.
+    pub fn label(&self) -> String {
+        format!("participant-{}@pseudonymous.invalid", self.number)
     }
 }
 

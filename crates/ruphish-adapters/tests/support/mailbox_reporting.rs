@@ -13,6 +13,7 @@ INSERT INTO campaigns(id,user_id,name,url,status,launch_date) VALUES
 (102,2,'Later send','https://training.test/','Emails Sent','2026-09-01T00:00:00Z'),
 (103,2,'Closed','https://training.test/','Completed','2026-08-01T00:00:00Z'),
 (104,1,'Unsent','https://training.test/','Queued','2026-07-01T00:00:00Z');
+INSERT INTO ruphish_campaign_policy(campaign_id,redirect_url,reporting_mode) VALUES(102,'','pseudonymous');
 INSERT INTO results(id,campaign_id,user_id,r_id,email) VALUES
 (101,101,2,'earlier','one@example.test'),
 (102,102,2,'later','two@example.test'),
@@ -217,6 +218,19 @@ async fn contract(config: Config, inspect: &mut Inspector) {
             .await,
         1
     );
+    // A mailbox report counts in a pseudonymous campaign, for its participant alone.
+    let analysis = db
+        .reporting()
+        .analysis(ADMIN, 102, pseudonymous_reporting::filter())
+        .await
+        .unwrap();
+    assert_eq!(analysis.totals[4], 1);
+    let (participants, events) = pseudonymous_reporting::pseudonymous(analysis);
+    let report = events
+        .iter()
+        .find(|e| e.source == ruphish_domain::reporting::Source::Mailbox)
+        .unwrap();
+    assert_eq!(report.subject.as_ref(), Some(&participants[0].subject));
     db.campaigns()
         .complete(ADMIN, 102, 1_800_000_000)
         .await

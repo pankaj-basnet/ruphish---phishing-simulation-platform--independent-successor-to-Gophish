@@ -174,6 +174,7 @@
     "go_to_dashboard": "Go to dashboard",
     "record_not_found_title": "Not found",
     "record_not_found_body": "This item is unavailable. It may have been deleted or you may not have access to it.",
+    "pseudonymous_results_unavailable": "This campaign reports participants by pseudonym. This interface cannot show pseudonymous results yet; use the results API.",
     "sign_out": "Sign out?",
     "your_saved_work_will_remain_available_the_next_time_you_sign_in": "Your saved work will remain available the next time you sign in.",
     "sign_out_2": "Sign out",

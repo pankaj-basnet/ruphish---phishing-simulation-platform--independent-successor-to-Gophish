@@ -3,7 +3,10 @@
     clippy::unwrap_used,
     reason = "Isolated integration-test fixture setup must fail on errors"
 )]
+#[path = "support/identified.rs"]
+mod identified;
 mod support;
+use identified::Identified;
 use ruphish_application::{
     auth::Identity,
     campaign::{Create, DeliveryFailure, DeliveryState, FailureKind, Selection, Stage},
@@ -196,7 +199,8 @@ async fn participant_privacy_removes_legacy_payloads_and_never_exposes_injected_
             .execute(&db.inspection_pool())
             .await
             .unwrap();
-        let events = db.campaigns().get(caller(), 1).await.unwrap().events;
+        let events = db.campaigns().get(caller(), 1).await.unwrap();
+        let events = events.events();
         for event in events {
             assert!(!event.details.contains(secret));
             assert!(!event.details.contains("payload"));
@@ -356,8 +360,8 @@ async fn creation_is_atomic_deduplicated_and_idempotent_with_stable_policy() {
         .create(caller(), request.clone(), 1_900_000_000)
         .await
         .unwrap();
-    assert_eq!(campaign.results.len(), 2);
-    assert_eq!(campaign.results[0].recipient.first_name, "Alice");
+    assert_eq!(campaign.results().len(), 2);
+    assert_eq!(campaign.results()[0].recipient.first_name, "Alice");
     assert_eq!(campaign.policy.as_ref().unwrap().redirect_url, "");
     let due: Vec<i64> = sqlx::query_scalar(
         "SELECT due FROM ruphish_delivery WHERE campaign_id=? ORDER BY result_id",
@@ -454,7 +458,7 @@ async fn competing_claims_recover_preparation_but_never_resend_expired_submissio
         .unwrap();
     assert_eq!(state, "unknown");
     let history = a
-        .recipient_history(caller(), campaign.id, recovered.result_id, None, None)
+        .delivery_attempts(caller(), campaign.id, recovered.result_id, None)
         .await
         .unwrap();
     assert_eq!(
@@ -522,10 +526,16 @@ async fn smtp_profile_block_survives_restart_is_scoped_and_recovers_after_profil
         "unattempted recipients stay queued"
     );
     let history = store
-        .recipient_history(caller(), campaign.id, blocked.result_id, None, None)
+        .delivery_attempts(caller(), campaign.id, blocked.result_id, None)
         .await
         .unwrap();
     assert_eq!(history.attempts[0].stage, "DestinationPolicy");
+    let participant =
+        identified::participant(&*store, caller(), campaign.id, blocked.result_id).await;
+    let history = store
+        .participant_events(caller(), campaign.id, &participant, None)
+        .await
+        .unwrap();
     assert!(
         history
             .events
@@ -695,18 +705,18 @@ async fn schedule_and_result_snapshots_cover_immediate_future_mixed_and_overlap_
         let progress = campaign.progress(now);
         assert_eq!(
             campaign
-                .results
+                .results()
                 .iter()
                 .map(|r| progress[&r.id].status)
                 .collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(campaign.results.len(), 2);
+        assert_eq!(campaign.results().len(), 2);
         if launch.is_none() {
             assert_eq!(campaign.launch, campaign.created);
         }
         let second = |stamp: &str| datetime::parse_stored(stamp).unwrap().as_second();
-        for row in &campaign.results {
+        for row in campaign.results() {
             assert_eq!(row.delivery, DeliveryState::Ready);
             assert_eq!(
                 progress[&row.id].modified_date,
@@ -716,7 +726,7 @@ async fn schedule_and_result_snapshots_cover_immediate_future_mixed_and_overlap_
         if end.is_none() {
             assert!(
                 campaign
-                    .results
+                    .results()
                     .iter()
                     .all(|r| progress[&r.id].send_date == second(&campaign.launch))
             );
@@ -728,14 +738,14 @@ async fn schedule_and_result_snapshots_cover_immediate_future_mixed_and_overlap_
                 .values()
                 .all(|p| p.status == "Sending")
         );
-        assert_eq!(campaign.results[0].recipient.first_name, "Alice");
-        for row in &campaign.results {
+        assert_eq!(campaign.results()[0].recipient.first_name, "Alice");
+        for row in campaign.results() {
             assert_eq!(row.rid.len(), 32);
             assert!(row.rid.bytes().all(|b| b.is_ascii_hexdigit()));
         }
         if end == Some(now + 600) {
             assert_eq!(
-                datetime::utc_seconds(progress[&campaign.results[1].id].send_date).unwrap(),
+                datetime::utc_seconds(progress[&campaign.results()[1].id].send_date).unwrap(),
                 "2030-03-17T17:51:40Z"
             );
         }
@@ -1066,19 +1076,19 @@ async fn ten_campaigns_keep_resources_and_credentials_isolated_under_bounded_fai
         let c = store.get(caller(), *id).await.unwrap();
         let progress = c.progress(1_900_000_100);
         assert!(
-            c.results
+            c.results()
                 .iter()
                 .all(|r| progress[&r.id].status == "Email Sent")
         );
         assert_eq!(
-            c.events
+            c.events()
                 .iter()
                 .filter(|e| e.message == "Email Sent")
                 .count(),
             2
         );
-        for result in &c.results {
-            assert!(c.events.iter().any(|e| e.message == "Email Sent"
+        for result in c.results() {
+            assert!(c.events().iter().any(|e| e.message == "Email Sent"
                 && e.email == result.recipient.email
                 && datetime::parse_stored(&e.time).unwrap().as_second()
                     == progress[&result.id].send_date
@@ -1109,7 +1119,7 @@ async fn outcome_projection_preserves_engagement_and_deleted_campaigns_cannot_be
     store.finish(&claim, Ok(()), 1_900_000_001).await.unwrap();
     let read = store.get(caller(), c.id).await.unwrap();
     let clicked = read
-        .results
+        .results()
         .iter()
         .find(|r| r.id == claim.result_id)
         .unwrap();
@@ -1161,11 +1171,11 @@ async fn measure_launch_read_claim_and_compose_at_legacy_audience_sizes() {
             .await
             .unwrap();
         let launch = clock.elapsed();
-        assert_eq!(campaign.results.len(), size as usize);
+        assert_eq!(campaign.results().len(), size as usize);
         let clock = std::time::Instant::now();
         let full = store.get(caller(), campaign.id).await.unwrap();
         let read = clock.elapsed();
-        assert_eq!(full.results.len(), size as usize);
+        assert_eq!(full.results().len(), size as usize);
         let clock = std::time::Instant::now();
         let metadata = store.overview(caller(), 0, 50).await.unwrap();
         let overview = clock.elapsed();
@@ -1217,8 +1227,8 @@ async fn duplicate_attributes_are_reviewable_and_first_recipient_wins_within_a_g
         .create(caller(), request, 1_900_000_000)
         .await
         .unwrap();
-    assert_eq!(campaign.results.len(), 2);
-    assert_eq!(campaign.results[0].recipient.first_name, "Alice");
+    assert_eq!(campaign.results().len(), 2);
+    assert_eq!(campaign.results()[0].recipient.first_name, "Alice");
     db.close().await;
 }
 

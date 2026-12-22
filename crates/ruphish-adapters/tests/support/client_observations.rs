@@ -14,7 +14,7 @@ pub(super) async fn exercise(
     input.idempotency = None;
     let campaigns = db.campaigns();
     let campaign = campaigns.create(actor, input, now).await.unwrap();
-    let recipient = &campaign.results[0];
+    let recipient = &campaign.results()[0];
     let public = db.interactions();
     let desktop = Info {
         browser: Browser::Firefox,
@@ -56,7 +56,7 @@ pub(super) async fn exercise(
     }
     let saved = campaigns.get(actor, campaign.id).await.unwrap();
     let submitted = saved
-        .events
+        .events()
         .iter()
         .find(|e| e.message == "Submitted Data")
         .unwrap();
@@ -67,30 +67,29 @@ pub(super) async fn exercise(
     );
     assert_eq!(
         saved
-            .events
+            .events()
             .iter()
             .filter(|e| e.message == "Submitted Data")
             .count(),
         1
     );
-    for e in &saved.events {
+    for e in saved.events() {
         if !matches!(e.message.as_str(), "Clicked Link" | "Submitted Data") {
             assert_eq!(e.client, None);
         }
     }
+    let participant = identified::participant(&*campaigns, actor, campaign.id, recipient.id).await;
     let history = campaigns
-        .recipient_history(actor, campaign.id, recipient.id, None, None)
+        .participant_events(actor, campaign.id, &participant, None)
         .await
         .unwrap();
     assert_eq!(
         history
             .events
             .iter()
-            .find(|e| e.id == submitted.id)
+            .find(|e| e.record.id == submitted.id)
             .unwrap()
             .record
-            .as_ref()
-            .unwrap()
             .client,
         Some(phone)
     );
@@ -99,7 +98,7 @@ pub(super) async fn exercise(
         .change_event(
             actor,
             campaign.id,
-            recipient.id,
+            &participant,
             ruphish_domain::events::edit::Change {
                 request_id: "client-event-edit-1".into(),
                 event_id: Some(submitted.id),
@@ -134,10 +133,14 @@ pub(super) async fn exercise(
         .unwrap();
     assert_eq!(
         analysis
-            .events
+            .rows
+            .identified()
+            .unwrap()
+            .1
             .iter()
             .find(|e| e.id == submitted.id)
             .unwrap()
+            .subject
             .client,
         Some(phone)
     );
@@ -224,9 +227,9 @@ pub(super) async fn exercise(
             .get(actor, campaign.id)
             .await
             .unwrap()
-            .events
+            .events()
             .len(),
-        saved.events.len()
+        saved.events().len()
     );
     campaigns.delete(actor, campaign.id).await.unwrap();
 }

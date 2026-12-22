@@ -442,10 +442,11 @@ fn client_categories_are_coarse_per_event_and_never_capture_raw_headers() {
         .iter()
         .find(|e| e["kind"]["value"] == "form_submitted")
         .unwrap();
-    let recipient = &results["recipients"][0]["id"];
+    let delivery = read(&base, &format!("{path}/delivery"));
+    let participant = delivery["items"][0]["participant"].as_str().unwrap();
     let change = json!({"request_id":"client-observation-injection", "event_id":observed["id"], "revision":0, "action":"edit", "value":{"time":observed["time"], "kind":"form_submitted", "presence":{"username_present":null,"password_present":true}, "client":{"browser":"firefox","os":"linux","device":"desktop"}}});
     let rejection = client()
-        .post(format!("{base}{path}/recipients/{recipient}/events"))
+        .post(format!("{base}{path}/participants/{participant}/events"))
         .bearer_auth("synthetic-bootstrap-token")
         .json(&change)
         .send()

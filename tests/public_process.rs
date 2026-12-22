@@ -529,26 +529,23 @@ fn verified_domain_to_campaign_to_private_events_survives_restart_and_rejects_by
     assert_eq!(last["message"], "Clicked Link");
     assert_eq!(last["time"], clicked["results"][0]["modified_date"]);
     let html = view.text().unwrap();
-    let recipient = get(
+    let delivery = get(
         &admin,
-        &format!("/api/campaigns/{}/results", campaign["id"]),
-    )["recipients"][0]["id"]
-        .as_i64()
-        .unwrap();
-    let history = get(
-        &admin,
-        &format!(
-            "/api/campaigns/{}/recipients/{recipient}/history",
-            campaign["id"]
-        ),
+        &format!("/api/campaigns/{}/delivery", campaign["id"]),
     );
+    let events_path = format!(
+        "/api/campaigns/{}/participants/{}/events",
+        campaign["id"],
+        delivery["items"][0]["participant"].as_str().unwrap()
+    );
+    let history = get(&admin, &events_path);
     let event = history["events"]
         .as_array()
         .unwrap()
         .iter()
         .find(|e| e["message"] == "Clicked Link")
         .unwrap();
-    let correction=client().post(format!("{admin}/api/campaigns/{}/recipients/{recipient}/events",campaign["id"]))
+    let correction=client().post(format!("{admin}{events_path}"))
         .bearer_auth("synthetic-bootstrap-token").json(&json!({"request_id":"real-public-click-correction","event_id":event["id"],"revision":0,"action":"delete","value":null})).send().unwrap();
     assert_eq!(correction.status(), 200, "{}", correction.text().unwrap());
     assert_eq!(

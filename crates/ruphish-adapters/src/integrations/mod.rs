@@ -1,6 +1,7 @@
 //! Integration orchestration over durable typed claims. Network work never owns a transaction.
 
 pub(crate) mod mailbox;
+pub(crate) mod payload;
 pub(crate) mod webhook;
 
 use crate::integrations::mailbox as mailbox_transport;
@@ -19,20 +20,6 @@ pub(crate) fn initial_mailbox_boundary_sql(provider: &str) -> String {
     )
 }
 
-pub(crate) fn webhook_payload(
-    campaign: i64,
-    email: String,
-    time: String,
-    message: String,
-    details: &str,
-    client: Option<ruphish_domain::events::client_info::Info>,
-) -> Result<Vec<u8>, Error> {
-    serde_json::to_vec(
-        &serde_json::json!({"campaign_id":campaign, "email":email, "time":time,
-        "message":message, "client":client, "details":crate::participant_privacy::details(details)}),
-    )
-    .map_err(|_| Error::Internal)
-}
 pub(crate) async fn webhooks(store: &dyn WebhookQueue, policy: &Policy) -> Result<(), Error> {
     for result in futures_util::future::join_all((0..4).map(|_| webhook(store, policy))).await {
         result?;

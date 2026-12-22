@@ -16,22 +16,107 @@ impl Reports {
 fn storage(error: sqlx::Error) -> Error {
     crate::database::sqlite::resource_error(error)
 }
-// Qualify recipients by event kind within the time/source scope, then retain all
-// eligible event kinds for that selection. Without an event filter, preserve
-// unattributed history and recipients without observations.
-const CTE: &str = r#"WITH audience AS (
+// The reported audience and its events, by reporting mode. Both expose the row key as `id` and
+// the event's owner as `subject`, so the shared selection below never sees identity. The
+// pseudonymous sources read participants and stored events only; the recipient association is
+// followed solely to the delivery row, never to the audience identity.
+const IDENTIFIED: &str = r#"WITH audience AS (
  SELECT r.*,d.state AS delivery,d.due FROM results r LEFT JOIN ruphish_delivery d ON d.result_id=r.id
  WHERE r.campaign_id=?1 AND (?4 IS NULL OR r.id=?4) AND (?6='' OR instr(lower(r.email||' '||COALESCE(r.first_name,'')||' '||COALESCE(r.last_name,'')),lower(?6))>0)
  AND (?8='[]' OR r.id IN (SELECT value FROM json_each(?8)))
 ), eligible AS (
- SELECT e.* FROM event_history e
+ SELECT e.*,e.recipient_id AS subject FROM event_history e
  LEFT JOIN audience a ON a.id=e.recipient_id
  WHERE e.campaign_id=?1 AND (?2 IS NULL OR unixepoch(e.time)>=?2) AND (?3 IS NULL OR unixepoch(e.time)<?3)
  AND (?7='' OR e.source=?7)
  AND ((?4 IS NULL AND ?6='' AND ?8='[]') OR a.id IS NOT NULL)
-), selected AS (SELECT * FROM audience a WHERE (?5='[]' AND ?7='') OR EXISTS(SELECT 1 FROM eligible e WHERE e.recipient_id=a.id AND (?5='[]' OR e.message IN (SELECT value FROM json_each(?5)))))
-, observed AS (SELECT e.* FROM eligible e WHERE ?5='[]' OR EXISTS(SELECT 1 FROM selected s WHERE s.id=e.recipient_id))
+)"#;
+const PSEUDONYMOUS: &str = r#"WITH audience AS (
+ SELECT * FROM (
+  SELECT p.id,p.reference,row_number() OVER (ORDER BY p.id) AS participant_number,d.state AS delivery,d.due
+  FROM ruphish_participants p JOIN ruphish_participant_recipients l ON l.participant_id=p.id
+  LEFT JOIN ruphish_delivery d ON d.result_id=l.result_id
+  WHERE p.campaign_id=?1
+ ) p
+ WHERE (?4 IS NULL OR p.id=?4) AND (?6='' OR instr(lower(p.reference||' participant-'||p.participant_number),lower(?6))>0)
+ AND (?8='[]' OR p.id IN (SELECT value FROM json_each(?8)))
+), eligible AS (
+ SELECT e.id,e.campaign_id,e.time,__MESSAGE__ AS message,e.metadata AS details,e.participant_id AS subject,e.source,e.edited,a.reference,a.participant_number
+ FROM events e
+ LEFT JOIN audience a ON a.id=e.participant_id
+ WHERE e.campaign_id=?1 AND (?2 IS NULL OR unixepoch(e.time)>=?2) AND (?3 IS NULL OR unixepoch(e.time)<?3)
+ AND (?7='' OR e.source=?7)
+ AND ((?4 IS NULL AND ?6='' AND ?8='[]') OR a.id IS NOT NULL)
+)"#;
+// Qualify rows by event kind within the time/source scope, then retain all eligible event kinds
+// for that selection. Without an event filter, preserve unattributed history and rows without
+// observations.
+const SELECTION: &str = r#"
+, selected AS (SELECT * FROM audience a WHERE (?5='[]' AND ?7='') OR EXISTS(SELECT 1 FROM eligible e WHERE e.subject=a.id AND (?5='[]' OR e.message IN (SELECT value FROM json_each(?5)))))
+, observed AS (SELECT e.* FROM eligible e WHERE ?5='[]' OR EXISTS(SELECT 1 FROM selected s WHERE s.id=e.subject))
 "#;
+const COUNTS: &str = r#"
+    sum(CASE WHEN e.message='Email Sent' THEN 1 ELSE 0 END) AS accepted,
+    sum(CASE WHEN e.message='Email Opened' THEN 1 ELSE 0 END) AS opened,
+    sum(CASE WHEN e.message='Clicked Link' THEN 1 ELSE 0 END) AS clicked,
+    sum(CASE WHEN e.message='Submitted Data' THEN 1 ELSE 0 END) AS submitted,
+    sum(CASE WHEN e.message='Email Reported' THEN 1 ELSE 0 END) AS reports
+"#;
+
+/// The selected rows' internal keys: recipient rows of an identified campaign, participants of a
+/// pseudonymous one. Every selector must belong to the campaign.
+async fn selection(
+    tx: &mut sqlx::SqliteConnection,
+    id: i64,
+    mode: Mode,
+    f: &Filter,
+) -> Result<(Option<i64>, String), Error> {
+    let (single, many, missing) = match mode {
+        Mode::Identified => {
+            if let Some(recipient) = f.recipient {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM results WHERE id=? AND campaign_id=?)",
+                )
+                .bind(recipient)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?;
+                if !exists {
+                    return Err(Error::NotFound("Recipient"));
+                }
+            }
+            (f.recipient, f.recipients.clone(), "Recipient")
+        }
+        Mode::Pseudonymous => {
+            let mut keys = Vec::with_capacity(f.participants.len());
+            for reference in f.participant.iter().chain(&f.participants) {
+                let key: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM ruphish_participants WHERE campaign_id=? AND reference=?",
+                )
+                .bind(id)
+                .bind(reference.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+                keys.push(key.ok_or(Error::NotFound("Participant"))?);
+            }
+            let single = f.participant.as_ref().and(keys.first().copied());
+            let many = keys.split_off(usize::from(single.is_some()));
+            (single, many, "Participant")
+        }
+    };
+    let many = serde_json::to_string(&many).map_err(|_| Error::Internal)?;
+    if mode == Mode::Identified {
+        let absent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM json_each(?) s WHERE NOT EXISTS(SELECT 1 FROM results r WHERE r.id=s.value AND r.campaign_id=?))")
+            .bind(&many).bind(id).fetch_one(&mut *tx).await.map_err(storage)?;
+        if absent {
+            return Err(Error::NotFound(missing));
+        }
+    }
+    Ok((single, many))
+}
+
 #[async_trait::async_trait]
 impl Snapshots for Reports {
     async fn snapshot(
@@ -44,46 +129,41 @@ impl Snapshots for Reports {
         f.validate()?;
         let mut tx = self.pool.begin().await.map_err(storage)?;
         crate::database::sqlite::resources::authorize(&mut tx, caller, false).await?;
-        let campaign = sqlx::query("SELECT name,status,created_date,COALESCE((SELECT track_opens FROM ruphish_campaign_policy WHERE campaign_id=campaigns.id),1) AS track_opens FROM campaigns WHERE id=? ")
+        let campaign = sqlx::query("SELECT name,status,created_date,COALESCE((SELECT track_opens FROM ruphish_campaign_policy WHERE campaign_id=campaigns.id),1) AS track_opens,(SELECT reporting_mode FROM ruphish_campaign_policy WHERE campaign_id=campaigns.id) AS reporting_mode FROM campaigns WHERE id=? ")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(storage)?
             .ok_or(Error::NotFound("Campaign"))?;
-        if let Some(recipient) = f.recipient {
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM results WHERE id=? AND campaign_id=?)",
-            )
-            .bind(recipient)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            if !exists {
-                return Err(Error::NotFound("Recipient"));
-            }
-        }
-        let selected_ids = serde_json::to_string(&f.recipients).map_err(|_| Error::Internal)?;
-        let missing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM json_each(?) s WHERE NOT EXISTS(SELECT 1 FROM results r WHERE r.id=s.value AND r.campaign_id=?))")
-            .bind(&selected_ids).bind(id).fetch_one(&mut *tx).await.map_err(storage)?;
-        if missing {
-            return Err(Error::NotFound("Recipient"));
-        }
-        let audience: i64 = sqlx::query_scalar("SELECT count(*) FROM results WHERE campaign_id=?")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
+        let mode = crate::reporting::mode(campaign.try_get("reporting_mode").map_err(storage)?)?;
+        f.validate_for(mode)?;
+        crate::reporting::exportable(mode, export)?;
+        let (single, selected_ids) = selection(&mut tx, id, mode, f).await?;
+        let audience: i64 = sqlx::query_scalar(match mode {
+            Mode::Identified => "SELECT count(*) FROM results WHERE campaign_id=?",
+            Mode::Pseudonymous => "SELECT count(*) FROM ruphish_participants WHERE campaign_id=?",
+        })
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
         let event_kinds =
             serde_json::to_string(&f.event.iter().map(|kind| kind.label()).collect::<Vec<_>>())
                 .map_err(|_| Error::Internal)?;
+        let cte = match mode {
+            Mode::Identified => format!("{IDENTIFIED}{SELECTION}"),
+            Mode::Pseudonymous => format!(
+                "{}{SELECTION}",
+                PSEUDONYMOUS.replace("__MESSAGE__", &crate::reporting::event_message())
+            ),
+        };
         macro_rules! query {
             ($tail:expr) => {
-                sqlx::query(sqlx::AssertSqlSafe(format!("{CTE} {}", $tail)))
+                sqlx::query(sqlx::AssertSqlSafe(format!("{cte} {}", $tail)))
                     .bind(id)
                     .bind(f.from)
                     .bind(f.until)
-                    .bind(f.recipient)
+                    .bind(single)
                     .bind(&event_kinds)
                     .bind(&f.search)
                     .bind(
@@ -96,7 +176,7 @@ impl Snapshots for Reports {
         }
         let metrics = query!(
             r#"
-                SELECT message,count(*) AS total,count(DISTINCT recipient_id) AS unique_count, min(unixepoch(time)) AS first_observed, max(unixepoch(time)) AS last_observed
+                SELECT message,count(*) AS total,count(DISTINCT subject) AS unique_count, min(unixepoch(time)) AS first_observed, max(unixepoch(time)) AS last_observed
                 FROM observed
                 GROUP BY message
             "#
@@ -120,7 +200,7 @@ impl Snapshots for Reports {
         let flags = crate::database::sqlite::engagement::FLAGS;
         let groups = crate::database::sqlite::engagement::GROUPS;
         let evidence = query!(format!(
-            ", outcomes AS (SELECT e.recipient_id,{flags} FROM observed e WHERE e.recipient_id IS NOT NULL GROUP BY e.recipient_id) {groups}"
+            ", outcomes AS (SELECT e.subject,{flags} FROM observed e WHERE e.subject IS NOT NULL GROUP BY e.subject) {groups}"
         ))
         .fetch_all(&mut *tx)
         .await
@@ -163,7 +243,7 @@ impl Snapshots for Reports {
         let limit = if export { MAX_EXPORT_ROWS } else { f.limit };
         let offset = if export { 0 } else { f.offset };
         let event_order = crate::reporting::event_order(f, "sqlite");
-        let rows = query!(format!(
+        let event_rows = query!(format!(
             r#"
                 SELECT *
                 FROM observed
@@ -173,63 +253,63 @@ impl Snapshots for Reports {
         .fetch_all(&mut *tx)
         .await
         .map_err(storage)?;
-        let mut events = Vec::with_capacity(rows.len());
-        for r in rows {
-            let details: String = r
-                .try_get::<Option<String>, _>("details")
-                .map_err(storage)?
-                .unwrap_or_default();
-            let safe: serde_json::Value =
-                serde_json::from_str(&crate::participant_privacy::details(&details))
-                    .unwrap_or_default();
-            events.push(Event {
-                client: crate::participant_privacy::client(
-                    r.try_get::<Option<String>, _>("client")
-                        .map_err(storage)?
-                        .as_deref(),
-                )?,
-                edited: r.try_get("edited").map_err(storage)?,
-                id: r.try_get("id").map_err(storage)?,
-                recipient_id: r.try_get("recipient_id").map_err(storage)?,
-                email: r.try_get("email").map_err(storage)?,
-                time: r.try_get("time").map_err(storage)?,
-                kind: ruphish_domain::events::RecordedKind::from_label(
-                    r.try_get("message").map_err(storage)?,
-                ),
-                source: ruphish_domain::reporting::Source::from_stored(
-                    &r.try_get::<String, _>("source").map_err(storage)?,
-                )
-                .ok_or(Error::Internal)?,
-                password_present: safe["password_present"].as_bool(),
-                username_present: safe["username_present"].as_bool(),
-            });
-        }
-        let recipient_order = crate::reporting::recipient_order(f, "sqlite");
-        let rows=query!(format!(r#"
-                SELECT recipient_rows.*,(SELECT max(unixepoch(h.time)) FROM event_history h WHERE h.recipient_id=recipient_rows.id) AS latest FROM (
-                SELECT a.id,a.email,COALESCE(a.first_name,'')||' '||COALESCE(a.last_name,'') AS name,
-                    a.delivery,
-                    COALESCE(a.first_name,'') AS first_name,COALESCE(a.last_name,'') AS last_name,
-                    COALESCE(a.position,'') AS position,a.due,
-                    sum(CASE WHEN e.message='Email Sent' THEN 1 ELSE 0 END) AS accepted,
-                    sum(CASE WHEN e.message='Email Opened' THEN 1 ELSE 0 END) AS opened,
-                    sum(CASE WHEN e.message='Clicked Link' THEN 1 ELSE 0 END) AS clicked,
-                    sum(CASE WHEN e.message='Submitted Data' THEN 1 ELSE 0 END) AS submitted,
-                    sum(CASE WHEN e.message='Email Reported' THEN 1 ELSE 0 END) AS reports
-                FROM selected a
-                LEFT JOIN observed e ON e.recipient_id=a.id
-                GROUP BY a.id
-                ) recipient_rows ORDER BY {recipient_order} LIMIT {limit} OFFSET {offset}
-            "#)).fetch_all(&mut *tx).await.map_err(storage)?;
+        let recipient_order = crate::reporting::recipient_order(f, mode, "sqlite");
         let created = crate::reporting::created_second(
             campaign
                 .try_get::<Option<String>, _>("created_date")
                 .map_err(storage)?,
         );
-        let recipients = rows
-            .iter()
-            .map(|row| crate::reporting::recipient(row, created, storage))
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = match mode {
+            Mode::Identified => {
+                let recipient_rows = query!(format!(r#"
+                SELECT recipient_rows.*,(SELECT max(unixepoch(h.time)) FROM event_history h WHERE h.recipient_id=recipient_rows.id) AS latest FROM (
+                SELECT a.id,a.email,COALESCE(a.first_name,'')||' '||COALESCE(a.last_name,'') AS name,
+                    a.delivery,
+                    COALESCE(a.first_name,'') AS first_name,COALESCE(a.last_name,'') AS last_name,
+                    COALESCE(a.position,'') AS position,a.due,{COUNTS}
+                FROM selected a
+                LEFT JOIN observed e ON e.subject=a.id
+                GROUP BY a.id
+                ) recipient_rows ORDER BY {recipient_order} LIMIT {limit} OFFSET {offset}
+            "#)).fetch_all(&mut *tx).await.map_err(storage)?;
+                Rows::Identified {
+                    recipients: recipient_rows
+                        .iter()
+                        .map(|row| crate::reporting::recipient(row, created, storage))
+                        .collect::<Result<_, _>>()?,
+                    events: event_rows
+                        .iter()
+                        .map(|row| {
+                            let subject = crate::reporting::addressed(row, storage)?;
+                            crate::reporting::event(row, subject, storage)
+                        })
+                        .collect::<Result<_, _>>()?,
+                }
+            }
+            Mode::Pseudonymous => {
+                let participant_rows = query!(format!(r#"
+                SELECT participant_rows.*,(SELECT max(unixepoch(h.time)) FROM events h WHERE h.participant_id=participant_rows.id) AS latest FROM (
+                SELECT a.id,a.reference,a.participant_number,a.delivery,a.due,{COUNTS}
+                FROM selected a
+                LEFT JOIN observed e ON e.subject=a.id
+                GROUP BY a.id
+                ) participant_rows ORDER BY {recipient_order} LIMIT {limit} OFFSET {offset}
+            "#)).fetch_all(&mut *tx).await.map_err(storage)?;
+                Rows::Pseudonymous {
+                    participants: participant_rows
+                        .iter()
+                        .map(|row| crate::reporting::participant(row, created, storage))
+                        .collect::<Result<_, _>>()?,
+                    events: event_rows
+                        .iter()
+                        .map(|row| {
+                            let subject = crate::reporting::pseudonym(row, storage)?;
+                            crate::reporting::event(row, subject, storage)
+                        })
+                        .collect::<Result<_, _>>()?,
+                }
+            }
+        };
         let first = counts
             .try_get::<Option<i64>, _>("first")
             .map_err(storage)?
@@ -239,7 +319,7 @@ impl Snapshots for Reports {
             .map_err(storage)?
             .unwrap_or(first);
         let width = (((last - first).max(0) / 100 + 60) / 60).max(1) * 60;
-        let rows = query!(format!(
+        let bucket_rows = query!(format!(
             r#"
                 SELECT (unixepoch(time)/{width})*{width} AS bucket,message,count(*) AS total
                 FROM observed
@@ -252,7 +332,7 @@ impl Snapshots for Reports {
         .await
         .map_err(storage)?;
         let mut buckets = std::collections::BTreeMap::<i64, [i64; 5]>::new();
-        for r in rows {
+        for r in bucket_rows {
             let kind: String = r.try_get("message").map_err(storage)?;
             if let Some(i) = METRIC_LABELS.iter().position(|s| *s == kind) {
                 buckets
@@ -276,9 +356,9 @@ impl Snapshots for Reports {
         let participant_rows = query!(format!(
             r#"
             , first_actions AS (
-                SELECT recipient_id,message,min(unixepoch(time)) AS first_time FROM observed
-                WHERE recipient_id IS NOT NULL AND unixepoch(time) IS NOT NULL
-                GROUP BY recipient_id,message
+                SELECT subject,message,min(unixepoch(time)) AS first_time FROM observed
+                WHERE subject IS NOT NULL AND unixepoch(time) IS NOT NULL
+                GROUP BY subject,message
             )
             SELECT (first_time / {width})*{width} AS bucket,message,count(*) AS total
             FROM first_actions GROUP BY bucket,message ORDER BY bucket
@@ -316,8 +396,7 @@ impl Snapshots for Reports {
             totals,
             event_total,
             recipient_total,
-            events,
-            recipients,
+            rows,
             buckets: buckets
                 .into_iter()
                 .map(|(time, counts)| Bucket { time, counts })

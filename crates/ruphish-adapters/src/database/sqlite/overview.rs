@@ -170,8 +170,8 @@ impl Repository for Overview {
     }
 }
 
-/// Group by real campaign-recipient identity, excluding ambiguous historical
-/// addresses exactly as per-campaign analysis does. Shared domain rules derive
+/// Group by campaign participant in both reporting modes, excluding ambiguous
+/// historical addresses exactly as per-campaign analysis does. Shared domain rules derive
 /// progression from evidence without changing the recorded history.
 async fn aggregate(
     connection: &mut sqlx::SqliteConnection,
@@ -184,19 +184,19 @@ async fn aggregate(
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         WITH identities AS (
-            SELECT r.campaign_id,r.email,r.id
-            FROM results r JOIN campaigns c ON c.id=r.campaign_id
+            SELECT p.campaign_id,p.id
+            FROM ruphish_participants p JOIN campaigns c ON c.id=p.campaign_id
             WHERE (?3 IS NULL OR c.id=?3)
         ), accepted AS (
             SELECT i.*,min(unixepoch(e.time)) AS first_sent
-            FROM identities i JOIN event_history e ON e.campaign_id=i.campaign_id AND e.recipient_id=i.id
+            FROM identities i JOIN event_history e ON e.campaign_id=i.campaign_id AND e.participant_id=i.id
             WHERE e.message='Email Sent' AND unixepoch(e.time)<=?2
             GROUP BY i.id
         ), cohort AS (
             SELECT * FROM accepted WHERE (?1 IS NULL OR first_sent>=?1)
         ), outcomes AS (
             SELECT c.id, {flags}
-            FROM cohort c LEFT JOIN event_history e ON e.campaign_id=c.campaign_id AND e.recipient_id=c.id
+            FROM cohort c LEFT JOIN event_history e ON e.campaign_id=c.campaign_id AND e.participant_id=c.id
                 AND unixepoch(e.time)<=?2
             GROUP BY c.id
         )

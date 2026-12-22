@@ -11,7 +11,7 @@ use ruphish_ui::shared::table_sort::timestamp;
 #[test]
 fn table_sort_and_page_bookmarks_survive_refresh_and_download_without_page_truncation() {
     let filter = Filter {
-        sort: RecipientSort::Opened,
+        sort: Some(RecipientSort::Opened),
         order: SortDirection::Desc,
         offset: 50,
         limit: 25,
@@ -29,7 +29,7 @@ fn table_sort_and_page_bookmarks_survive_refresh_and_download_without_page_trunc
     download.scope = "recipients".into();
     let exported: Filter =
         serde_urlencoded::from_str(&results_state::query(&download, true)).unwrap();
-    assert_eq!(exported.sort, RecipientSort::Opened);
+    assert_eq!(exported.sort, Some(RecipientSort::Opened));
     assert_eq!(exported.order, SortDirection::Desc);
     assert_eq!(exported.offset, 0);
     assert_eq!(exported.recipients, "9,12");

@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 
 const now = 1793016000;
 
+/** The demo's stable synthetic participant reference of a recipient. */
+const participant = (recipient) => recipient.toString(16).padStart(32, '0');
+
 test('working-time delays cross evenings, weekends, month boundaries and DST dates in UTC', () => {
   const stamp = (value) => Date.parse(value) / 1000;
   for (const [start, seconds, expected] of [
@@ -224,7 +227,8 @@ test('the shared seed preserves completed participant targets while exposing rep
   const selected = (await f.request('/api/campaigns/2/results?recipient=20010')).value;
   assert.equal(selected.totals.opened, 3);
   assert.equal(selected.unique.opened, 1);
-  const history = (await f.request('/api/campaigns/2/recipients/20010/history')).value.events;
+  const history = (await f.request(`/api/campaigns/2/participants/${participant(20010)}/events`))
+    .value.events;
   assert.deepEqual(
     history.map((e) => e.message),
     ['Email Sent', 'Email Opened', 'Clicked Link', 'Clicked Link', 'Email Opened', 'Email Opened'],
@@ -244,7 +248,7 @@ test('the shared seed preserves completed participant targets while exposing rep
 test('completed campaign event edits use the shared closure instead of a one-day limit', async () => {
   const f = setup();
   await f.login();
-  const path = '/api/campaigns/2/recipients/20010/events';
+  const path = `/api/campaigns/2/participants/${participant(20010)}/events`;
   for (const [time, status] of [
     ['2026-10-05T11:00:00Z', 200],
     ['2026-10-12T17:00:00Z', 200],
@@ -353,13 +357,17 @@ test('a deleted latest event no longer dates its recipient in exports', async ()
     return review.value.targets[0].first_name;
   };
   assert.equal(await modified(), latest.time.replace('.000Z', 'Z'));
-  const deleted = await f.request('/api/campaigns/3/recipients/30001/events', 'POST', {
-    request_id: 'demo-latest-delete-key',
-    event_id: latest.id,
-    revision: 0,
-    action: 'delete',
-    value: null,
-  });
+  const deleted = await f.request(
+    `/api/campaigns/3/participants/${participant(30001)}/events`,
+    'POST',
+    {
+      request_id: 'demo-latest-delete-key',
+      event_id: latest.id,
+      revision: 0,
+      action: 'delete',
+      value: null,
+    },
+  );
   assert.equal(deleted.status, 200);
   assert.equal(await modified(), previous.time.replace('.000Z', 'Z'));
 });
@@ -388,7 +396,7 @@ test('event corrections derive the same dates as the real repositories', async (
     if (step.action) {
       const known = events.get(step.event);
       const response = await f.request(
-        `/api/campaigns/${c.header.id}/recipients/${r.id}/events`,
+        `/api/campaigns/${c.header.id}/participants/${participant(r.id)}/events`,
         'POST',
         {
           request_id: `derived-date-step-${n}`,
@@ -424,7 +432,7 @@ test('event rows distinguish creation from editing, reject stale writes and dele
   const c = data.campaigns.find((c) => c.header.status === 'Completed');
   const r = c.results.find((r) => r.events.some((e) => e.kind === 'Clicked Link'));
   const e = r.events.find((e) => e.kind === 'Clicked Link');
-  const path = `/api/campaigns/${c.header.id}/recipients/${r.id}/events`;
+  const path = `/api/campaigns/${c.header.id}/participants/${participant(r.id)}/events`;
   const before = (await f.request(`/api/campaigns/${c.header.id}/results`)).value;
   const body = {
     request_id: 'demo-event-delete-key',
@@ -439,7 +447,7 @@ test('event rows distinguish creation from editing, reject stale writes and dele
   const after = (await f.request(`/api/campaigns/${c.header.id}/results`)).value;
   assert.equal(after.totals.clicked, before.totals.clicked - 1);
   assert.equal((await f.request(`${path}/${e.id}`)).status, 404);
-  const history = (await f.request(path.replace('/events', '/history'))).value;
+  const history = (await f.request(path)).value;
   assert.ok(history.events.every((row) => row.id !== e.id));
   const add = {
     request_id: 'demo-event-add-key',
@@ -1146,7 +1154,7 @@ test('dashboard, filters, pagination and recipient drill-downs share the same re
   assert.equal(analysis.recipients.length, 1);
   assert.ok(analysis.events.every((e) => e.recipient_id === recipient.id));
   assert.equal(
-    (await f.request(`/api/campaigns/3/recipients/${recipient.id}/history`)).value.email,
+    (await f.request(`/api/campaigns/3/delivery/${recipient.id}/attempts`)).value.email,
     recipient.email,
   );
   assert.equal(
@@ -1629,8 +1637,8 @@ test('client categories remain read-only across demo history, edits and exports'
   assert.deepEqual(event.client, { browser: 'edge', os: 'windows', device: 'desktop' });
   const f = setup(new Map(), data);
   await f.login();
-  const path = `/api/campaigns/${campaign.header.id}/recipients/${recipient.id}`;
-  const history = await f.request(`${path}/history`);
+  const path = `/api/campaigns/${campaign.header.id}/participants/${participant(recipient.id)}/events`;
+  const history = await f.request(path);
   assert.deepEqual(history.value.events.find((e) => e.id === event.id).record.client, event.client);
   const change = {
     request_id: 'client-observation-edit',
@@ -1645,8 +1653,8 @@ test('client categories remain read-only across demo history, edits and exports'
   };
   const injected = structuredClone(change);
   injected.value.client = { browser: 'chrome', os: 'windows', device: 'desktop' };
-  assert.equal((await f.request(`${path}/events`, 'POST', injected)).status, 400);
-  const edited = await f.request(`${path}/events`, 'POST', change);
+  assert.equal((await f.request(path, 'POST', injected)).status, 400);
+  const edited = await f.request(path, 'POST', change);
   assert.equal(edited.status, 200);
   assert.deepEqual(edited.value.event.client, event.client);
   const response = await f.api.execute(

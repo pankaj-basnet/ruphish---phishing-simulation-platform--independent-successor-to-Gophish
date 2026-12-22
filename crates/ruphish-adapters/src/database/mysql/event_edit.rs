@@ -8,6 +8,11 @@ async fn begin(pool: &sqlx::MySqlPool) -> Result<sqlx::Transaction<'_, sqlx::MyS
         .await
         .map_err(storage)
 }
+async fn snapshot(pool: &sqlx::MySqlPool) -> Result<sqlx::Transaction<'_, sqlx::MySql>, Error> {
+    crate::database::mysql::locks::snapshot(pool)
+        .await
+        .map_err(storage)
+}
 async fn commit(tx: sqlx::Transaction<'_, sqlx::MySql>) -> Result<(), Error> {
     tx.commit()
         .await

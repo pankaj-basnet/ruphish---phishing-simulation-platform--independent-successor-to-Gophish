@@ -118,7 +118,7 @@ pub(super) async fn exercise(
         .interactions()
         .interact(
             "https://training.example.test",
-            &launched.results[0].rid,
+            &launched.results()[0].rid,
             interactions::Action::View {
                 client: Default::default(),
             },
@@ -187,7 +187,7 @@ pub(super) async fn exercise(
         async move {
             let read = campaigns.get(actor, campaign_id).await.unwrap();
             let delivery = read
-                .results
+                .results()
                 .iter()
                 .find(|r| r.id == retried)
                 .unwrap()
@@ -280,7 +280,7 @@ pub(super) async fn exercise(
         db.interactions()
             .interact(
                 "https://training.example.test",
-                &launched.results[0].rid,
+                &launched.results()[0].rid,
                 interactions::Action::View {
                     client: Default::default()
                 },

@@ -41,43 +41,6 @@
     "next_after": null
   },
   "delivery": {
-    "activity": [
-      {
-        "details": "{\"password_present\":true}",
-        "email": "browser@example.test",
-        "id": 17,
-        "message": "Submitted Data",
-        "time": "2026-10-19T13:29:09Z"
-      },
-      {
-        "details": "",
-        "email": "browser@example.test",
-        "id": 16,
-        "message": "Clicked Link",
-        "time": "2026-10-19T13:26:28Z"
-      },
-      {
-        "details": "",
-        "email": "browser@example.test",
-        "id": 15,
-        "message": "Email Opened",
-        "time": "2026-10-19T13:24:43Z"
-      },
-      {
-        "details": "",
-        "email": "browser@example.test",
-        "id": 2,
-        "message": "Email Sent",
-        "time": "2026-10-19T13:18:43Z"
-      },
-      {
-        "details": "",
-        "email": "",
-        "id": 1,
-        "message": "Campaign Created",
-        "time": "2026-10-19T13:18:42Z"
-      }
-    ],
     "campaign": {
       "domain_block": null,
       "domain_id": 1,
@@ -110,7 +73,8 @@
       "created_at": null,
       "created_by": null,
       "edited_by": null,
-      "edited_at": null
+      "edited_at": null,
+      "reporting_mode": "identified"
     },
     "counts": {
       "accepted": 1
@@ -136,7 +100,8 @@
         "id": 1,
         "retries": 0,
         "rid": "473a0bc18865e59ac780886af399e1cb",
-        "state": "accepted"
+        "state": "accepted",
+        "participant": "11111111111111111111111111111111"
       }
     ],
     "mailer_enabled": true,
@@ -147,6 +112,7 @@
     }
   },
   "analysis": {
+    "reporting_mode": "identified",
     "as_of": 1792612331,
     "audience": 1,
     "bucket_seconds": 60,

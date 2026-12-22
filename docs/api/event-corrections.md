@@ -5,7 +5,7 @@ sidebar:
   order: 24
 ---
 
-Event corrections require `modify_objects` and use numeric campaign and recipient-row IDs. The request limit is 4 KiB. The campaign must contain the recipient; event time must be within the campaign’s permitted observation interval and must not be in the future.
+Event corrections require `modify_objects` and address a participant by its reference within a campaign. The request limit is 4 KiB. The reference must belong to the campaign, otherwise the response is `404`; event time must be within the campaign’s permitted observation interval and must not be in the future.
 
 ## Request fields
 
@@ -36,9 +36,9 @@ Event corrections require `modify_objects` and use numeric campaign and recipien
 | edit | Existing `event_id`, current event `revision`, and a complete replacement `value`. |
 | delete | Existing `event_id`, current event `revision`, and `value: null`. |
 
-## POST `/api/campaigns/{id}/recipients/{recipient_id}/events`
+## POST `/api/campaigns/{id}/participants/{participant}/events`
 
-Add an operator observation to a recipient history.
+Add an operator observation to a participant’s history. Take `participant` from the [delivery view](delivery-and-history.md) or, in a pseudonymous campaign, from [results](results-and-exports.md#reporting-mode).
 
 **Request:** ruphish_domain::event_edit::Change. **Response:** `200 OK`, `ruphish_domain::event_edit::Outcome` as `application/json`.
 
@@ -64,7 +64,7 @@ Request body (`request.json`):
 ```
 
 ```sh
-curl --request POST "$RUPHISH_URL/api/campaigns/1/recipients/1/events" \
+curl --request POST "$RUPHISH_URL/api/campaigns/1/participants/5f0c6d0e9b7a4c0f8a4be2c1d3f60718/events" \
   --header "Authorization: Bearer $RUPHISH_API_KEY" \
   --header "Content-Type: application/json" \
   --data-binary @request.json
@@ -105,7 +105,7 @@ Example response:
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
-| `client` | `Info or null` | Immutable coarse request categories; absent for historical or non-client observations. |
+| `client` | `Info or null` | Immutable coarse request categories; absent for historical or non-client observations and in pseudonymous campaigns. |
 | `id` | `integer` | Persistent event identity. |
 | `source` | `string` | Origin stays unchanged when an event is edited. |
 | `revision` | `integer` | Row version for rejecting concurrent edits; not an edited indicator. |

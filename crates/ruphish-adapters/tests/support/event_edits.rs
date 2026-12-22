@@ -18,6 +18,11 @@ pub const OBSERVATIONS: &str = r#"
 INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) SELECT v.id,10,l.participant_id,v.time,'link_clicked','{}','public' FROM (SELECT 101 AS id,'2026-06-01T00:00:00Z' AS time UNION ALL SELECT 102,'2026-06-01T00:00:01Z' UNION ALL SELECT 103,'2026-06-01T00:00:02Z' UNION ALL SELECT 104,'2026-06-01T00:01:00Z' UNION ALL SELECT 105,'2026-06-01T00:03:00Z') v JOIN ruphish_participant_recipients l ON l.result_id=11;
 INSERT INTO events(id,campaign_id,participant_id,time,kind,metadata,source) SELECT 201,20,l.participant_id,'2026-06-01T00:00:00Z','link_clicked','{}','public' FROM ruphish_participant_recipients l WHERE l.result_id=21;
 "#;
+/// The reference `seeded_audience` allocates for an audience row.
+pub fn who(recipient: i64) -> ruphish_application::reporting::ParticipantReference {
+    ruphish_application::reporting::ParticipantReference::parse(&format!("{recipient:032x}"))
+        .unwrap()
+}
 pub fn change(
     key: &str,
     id: Option<i64>,
@@ -76,7 +81,7 @@ pub async fn contract(db: &Database) {
         )
         .await
         .unwrap();
-    assert_eq!(paged.events.len(), 1);
+    assert_eq!(paged.rows.identified().unwrap().1.len(), 1);
     assert_eq!(
         paged.participant_buckets.last().unwrap().counts,
         [0, 0, 1, 0, 0]
@@ -116,7 +121,15 @@ pub async fn contract(db: &Database) {
         .await
         .unwrap();
     assert!(empty.participant_buckets.is_empty());
-    assert!(before.events.iter().all(|e| !e.edited));
+    assert!(
+        before
+            .rows
+            .identified()
+            .unwrap()
+            .1
+            .iter()
+            .all(|e| !e.edited)
+    );
     let mut noop = change(
         "unchanged",
         Some(101),
@@ -126,7 +139,7 @@ pub async fn contract(db: &Database) {
     );
     noop.value.as_mut().unwrap().time = "2026-06-01T02:00:00+02:00".into();
     let unchanged = repo
-        .change_event(OWNER, 10, 11, noop, NOW)
+        .change_event(OWNER, 10, &who(11), noop, NOW)
         .await
         .unwrap()
         .event
@@ -136,7 +149,7 @@ pub async fn contract(db: &Database) {
     assert_eq!(unchanged.current.time, "2026-06-01T00:00:00Z");
     let add = change("add", None, 0, Action::Add, Some(Kind::EmailReported));
     let added = repo
-        .change_event(OWNER, 10, 11, add.clone(), NOW)
+        .change_event(OWNER, 10, &who(11), add.clone(), NOW)
         .await
         .unwrap();
     let row = added.event.as_ref().unwrap();
@@ -144,7 +157,7 @@ pub async fn contract(db: &Database) {
     assert!(!row.edited);
     assert_eq!(row.revision, 0);
     assert_eq!(
-        repo.change_event(OWNER, 10, 11, add.clone(), NOW)
+        repo.change_event(OWNER, 10, &who(11), add.clone(), NOW)
             .await
             .unwrap(),
         added
@@ -152,7 +165,10 @@ pub async fn contract(db: &Database) {
     assert!(
         !results(db)
             .await
-            .events
+            .rows
+            .identified()
+            .unwrap()
+            .1
             .iter()
             .find(|e| e.id == added.id)
             .unwrap()
@@ -161,7 +177,7 @@ pub async fn contract(db: &Database) {
     let mut reused = add.clone();
     reused.value.as_mut().unwrap().kind = Kind::EmailOpened;
     assert!(matches!(
-        repo.change_event(OWNER, 10, 11, reused, NOW).await,
+        repo.change_event(OWNER, 10, &who(11), reused, NOW).await,
         Err(Error::Changed)
     ));
     let mut edit = change(
@@ -174,12 +190,19 @@ pub async fn contract(db: &Database) {
     edit.value.as_mut().unwrap().presence.username_present = Some(true);
     edit.value.as_mut().unwrap().presence.password_present = Some(false);
     let changed = repo
-        .change_event(OWNER, 10, 11, edit.clone(), NOW)
+        .change_event(OWNER, 10, &who(11), edit.clone(), NOW)
         .await
         .unwrap();
     assert!(changed.event.as_ref().unwrap().edited);
     let snapshot = results(db).await;
-    let submission = snapshot.events.iter().find(|e| e.id == added.id).unwrap();
+    let submission = snapshot
+        .rows
+        .identified()
+        .unwrap()
+        .1
+        .iter()
+        .find(|e| e.id == added.id)
+        .unwrap();
     assert_eq!(submission.username_present, Some(true));
     assert_eq!(submission.password_present, Some(false));
     assert_eq!(
@@ -206,7 +229,7 @@ pub async fn contract(db: &Database) {
     assert_eq!(changed.event.as_ref().unwrap().source, "operator");
     assert_eq!(changed.event.as_ref().unwrap().revision, 1);
     assert_eq!(
-        repo.change_event(OWNER, 10, 11, edit.clone(), NOW)
+        repo.change_event(OWNER, 10, &who(11), edit.clone(), NOW)
             .await
             .unwrap(),
         changed
@@ -214,14 +237,16 @@ pub async fn contract(db: &Database) {
     edit.request_id = "event-change-noop-again".into();
     edit.revision = 1;
     assert_eq!(
-        repo.change_event(OWNER, 10, 11, edit, NOW).await.unwrap(),
+        repo.change_event(OWNER, 10, &who(11), edit, NOW)
+            .await
+            .unwrap(),
         changed
     );
     let reverted = repo
         .change_event(
             OWNER,
             10,
-            11,
+            &who(11),
             change(
                 "change-back",
                 Some(added.id),
@@ -241,7 +266,7 @@ pub async fn contract(db: &Database) {
         .change_event(
             OWNER,
             10,
-            11,
+            &who(11),
             change(
                 "system-edit",
                 Some(102),
@@ -259,7 +284,7 @@ pub async fn contract(db: &Database) {
         repo.change_event(
             OWNER,
             10,
-            11,
+            &who(11),
             change("stale", Some(102), 0, Action::Edit, Some(Kind::EmailOpened)),
             NOW
         )
@@ -270,7 +295,7 @@ pub async fn contract(db: &Database) {
         .change_event(
             Identity { id: 2, epoch: 0 },
             10,
-            11,
+            &who(11),
             change(
                 "colleague",
                 Some(102),
@@ -291,7 +316,7 @@ pub async fn contract(db: &Database) {
         repo.change_event(
             OWNER,
             10,
-            21,
+            &who(21),
             change("recipient", Some(102), 1, Action::Delete, None),
             NOW
         )
@@ -303,7 +328,7 @@ pub async fn contract(db: &Database) {
         repo.change_event(
             OWNER,
             10,
-            21,
+            &who(21),
             change("foreign-add", None, 0, Action::Add, Some(Kind::EmailOpened)),
             NOW
         )
@@ -315,29 +340,35 @@ pub async fn contract(db: &Database) {
         ("foreign-delete", Action::Delete, None),
     ] {
         assert!(matches!(
-            repo.change_event(OWNER, 10, 11, change(key, Some(201), 0, action, kind), NOW)
-                .await,
+            repo.change_event(
+                OWNER,
+                10,
+                &who(11),
+                change(key, Some(201), 0, action, kind),
+                NOW
+            )
+            .await,
             Err(Error::NotFound(_))
         ));
     }
     let foreign = repo
-        .recipient_history(OWNER, 20, 21, None, None)
+        .participant_events(OWNER, 20, &who(21), None)
         .await
         .unwrap();
     assert_eq!(
         foreign
             .events
             .iter()
-            .map(|e| (e.id, e.record.as_ref().map(|r| (r.revision, r.edited))))
+            .map(|e| (e.record.id, e.record.revision, e.record.edited))
             .collect::<Vec<_>>(),
-        vec![(201, Some((0, false)))],
+        vec![(201, 0, false)],
         "the other campaign's event is unchanged and only its own recipient's"
     );
     let deleted = repo
         .change_event(
             OWNER,
             10,
-            11,
+            &who(11),
             change("delete", Some(101), 0, Action::Delete, None),
             NOW,
         )
@@ -353,7 +384,7 @@ pub async fn contract(db: &Database) {
         repo.change_event(
             OWNER,
             10,
-            11,
+            &who(11),
             change(
                 "missing",
                 Some(101),
@@ -366,11 +397,12 @@ pub async fn contract(db: &Database) {
         .await,
         Err(Error::NotFound(_))
     ));
+    let first = who(11);
     let (a, b) = tokio::join!(
         repo.change_event(
             OWNER,
             10,
-            11,
+            &first,
             change(
                 "race-a",
                 Some(103),
@@ -383,7 +415,7 @@ pub async fn contract(db: &Database) {
         repo.change_event(
             Identity { id: 2, epoch: 0 },
             10,
-            11,
+            &first,
             change(
                 "race-b",
                 Some(103),
@@ -406,39 +438,68 @@ pub async fn contract(db: &Database) {
         let mut invalid = change("invalid", None, 0, Action::Add, Some(Kind::EmailOpened));
         invalid.value.as_mut().unwrap().time = time.into();
         assert!(
-            repo.change_event(OWNER, 10, 11, invalid, NOW)
+            repo.change_event(OWNER, 10, &who(11), invalid, NOW)
                 .await
                 .is_err()
         );
     }
     let after = results(db).await;
     assert_eq!(after.event_total, 5);
-    assert!(!after.events.iter().any(|e| e.id == 101));
-    assert!(after.events.iter().find(|e| e.id == 102).unwrap().edited);
+    assert!(
+        !after
+            .rows
+            .identified()
+            .unwrap()
+            .1
+            .iter()
+            .any(|e| e.id == 101)
+    );
     assert!(
         after
-            .events
+            .rows
+            .identified()
+            .unwrap()
+            .1
+            .iter()
+            .find(|e| e.id == 102)
+            .unwrap()
+            .edited
+    );
+    assert!(
+        after
+            .rows
+            .identified()
+            .unwrap()
+            .1
             .iter()
             .find(|e| e.id == added.id)
             .unwrap()
             .edited
     );
-    assert!(!after.events.iter().find(|e| e.id == 104).unwrap().edited);
+    assert!(
+        !after
+            .rows
+            .identified()
+            .unwrap()
+            .1
+            .iter()
+            .find(|e| e.id == 104)
+            .unwrap()
+            .edited
+    );
     let history = repo
-        .recipient_history(OWNER, 10, 11, None, None)
+        .participant_events(OWNER, 10, &who(11), None)
         .await
         .unwrap();
     assert_eq!(history.events.len(), 5);
-    assert!(!history.events.iter().any(|e| e.id == 101));
+    assert!(!history.events.iter().any(|e| e.record.id == 101));
     assert!(
         history
             .events
             .iter()
-            .find(|e| e.id == 102)
+            .find(|e| e.record.id == 102)
             .unwrap()
             .record
-            .as_ref()
-            .unwrap()
             .edited
     );
     let csv = db
@@ -466,7 +527,7 @@ pub async fn contract(db: &Database) {
             .change_event(
                 OWNER,
                 10,
-                12,
+                &who(12),
                 change(key, None, 0, Action::Add, Some(Kind::LinkClicked)),
                 NOW,
             )
@@ -503,7 +564,7 @@ pub async fn contract(db: &Database) {
         repo.change_event(
             OWNER,
             10,
-            12,
+            &who(12),
             change(
                 &format!("second-delete-{id}"),
                 Some(id),
@@ -532,7 +593,7 @@ async fn derived_dates(db: &Database) {
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("../../../../demo/derived-date-cases.json")).unwrap();
     let dates = || async {
-        let row = db
+        let analysis = db
             .reporting()
             .analysis(
                 OWNER,
@@ -544,11 +605,8 @@ async fn derived_dates(db: &Database) {
                 },
             )
             .await
-            .unwrap()
-            .recipients
-            .into_iter()
-            .next()
             .unwrap();
+        let row = &analysis.rows.identified().unwrap().0[0];
         (row.send_date, row.modified_date)
     };
     let (due, _) = dates().await;
@@ -588,7 +646,7 @@ async fn derived_dates(db: &Database) {
                 .change_event(
                     OWNER,
                     10,
-                    12,
+                    &who(12),
                     Change {
                         request_id: format!("derived-date-step-{n}"),
                         event_id: id,

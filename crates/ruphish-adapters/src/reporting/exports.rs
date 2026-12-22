@@ -12,7 +12,7 @@ fn date(seconds: Option<i64>) -> String {
         .unwrap_or_default()
 }
 
-fn recipients(a: &Analysis) -> Vec<Vec<String>> {
+fn recipients(a: &Analysis, recipients: &[Recipient<Person>]) -> Vec<Vec<String>> {
     let mut rows = vec![
         vec![
             "Recipient ID",
@@ -34,11 +34,12 @@ fn recipients(a: &Analysis) -> Vec<Vec<String>> {
         .map(str::to_owned)
         .collect(),
     ];
-    rows.extend(a.recipients.iter().map(|r| {
+    rows.extend(recipients.iter().map(|r| {
+        let person = &r.subject;
         let mut v = vec![
-            r.id.to_string(),
-            r.email.clone(),
-            r.name.clone(),
+            person.id.to_string(),
+            person.email.clone(),
+            person.name.clone(),
             r.delivery.as_str().into(),
         ];
         v.extend(r.counts.iter().enumerate().map(|(i, count)| {
@@ -49,9 +50,9 @@ fn recipients(a: &Analysis) -> Vec<Vec<String>> {
             }
         }));
         v.extend([
-            r.first_name.clone(),
-            r.last_name.clone(),
-            r.position.clone(),
+            person.first_name.clone(),
+            person.last_name.clone(),
+            person.position.clone(),
             date(Some(r.send_date)),
             date(r.modified_date),
         ]);
@@ -59,7 +60,7 @@ fn recipients(a: &Analysis) -> Vec<Vec<String>> {
     }));
     rows
 }
-fn events(a: &Analysis) -> Vec<Vec<String>> {
+fn events(events: &[Event<Addressed>]) -> Vec<Vec<String>> {
     let mut rows = vec![
         vec![
             "Event ID",
@@ -78,11 +79,15 @@ fn events(a: &Analysis) -> Vec<Vec<String>> {
         .map(str::to_owned)
         .collect(),
     ];
-    rows.extend(a.events.iter().map(|e| {
+    rows.extend(events.iter().map(|e| {
+        let client = e.subject.client;
         vec![
             e.id.to_string(),
-            e.recipient_id.map(|v| v.to_string()).unwrap_or_default(),
-            e.email.clone(),
+            e.subject
+                .recipient_id
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            e.subject.email.clone(),
             e.time.clone(),
             e.kind.label().into(),
             e.source.as_str().into(),
@@ -90,9 +95,9 @@ fn events(a: &Analysis) -> Vec<Vec<String>> {
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
             e.edited.to_string(),
-            e.client.map(|c| c.browser.key()).unwrap_or_default().into(),
-            e.client.map(|c| c.os.key()).unwrap_or_default().into(),
-            e.client.map(|c| c.device.key()).unwrap_or_default().into(),
+            client.map(|c| c.browser.key()).unwrap_or_default().into(),
+            client.map(|c| c.os.key()).unwrap_or_default().into(),
+            client.map(|c| c.device.key()).unwrap_or_default().into(),
         ]
     }));
     rows
@@ -103,12 +108,15 @@ pub(crate) fn generate(
     format: &str,
     scope: &str,
 ) -> Result<Download, Error> {
+    let Some((recipient_rows, event_rows)) = a.rows.identified() else {
+        return Err(Error::Invalid("export_pseudonymous_unavailable".into()));
+    };
     if format == "csv" {
         let mut writer = csv::Writer::from_writer(Vec::new());
         let rows = if scope == "events" {
-            events(&a)
+            events(event_rows)
         } else {
-            recipients(&a)
+            recipients(&a, recipient_rows)
         };
         for row in rows {
             writer
@@ -192,10 +200,10 @@ pub(crate) fn generate(
     ]);
     let mut sheets = vec![("Summary", summary)];
     if scope != "events" {
-        sheets.push(("Recipients", recipients(&a)));
+        sheets.push(("Recipients", recipients(&a, recipient_rows)));
     }
     if scope != "recipients" {
-        sheets.push(("Events", events(&a)));
+        sheets.push(("Events", events(event_rows)));
     }
     for (name, rows) in sheets {
         let sheet = book

@@ -119,8 +119,9 @@ Paths below use `{id}` for numeric resource IDs. Request examples use concrete I
 | POST | `/api/campaign-drafts/prepare` | Review launch input for a draft without saving or launching it. | [Campaign drafts](campaign-drafts.md) |
 | POST | `/api/campaign-drafts/{id}/launch` | Launch the unchanged saved configuration at its reviewed revision. | [Campaign drafts](campaign-drafts.md) |
 | DELETE | `/api/campaign-drafts/{id}` | Remove an editable draft at the supplied query revision. | [Campaign drafts](campaign-drafts.md) |
-| GET | `/api/campaigns/{id}/delivery` | Read the queue state, attempt summaries, and recent campaign activity. | [Delivery and history](delivery-and-history.md) |
-| GET | `/api/campaigns/{id}/recipients/{recipient_id}/history` | Read one recipient’s attempt history and editable event records. | [Delivery and history](delivery-and-history.md) |
+| GET | `/api/campaigns/{id}/delivery` | Read the queue state and attempt summaries. | [Delivery and history](delivery-and-history.md) |
+| GET | `/api/campaigns/{id}/delivery/{recipient_id}/attempts` | Read one recipient’s delivery attempts. | [Delivery and history](delivery-and-history.md) |
+| GET | `/api/campaigns/{id}/participants/{participant}/events` | Read one participant’s events as editable records. | [Delivery and history](delivery-and-history.md) |
 | POST | `/api/campaigns/{id}/delivery/{recipient_id}` | Apply an explicit recovery decision to the reviewed delivery generation. | [Delivery and history](delivery-and-history.md) |
 
 ### Results
@@ -129,7 +130,7 @@ Paths below use `{id}` for numeric resource IDs. Request examples use concrete I
 | --- | --- | --- | --- |
 | GET | `/api/campaigns/{id}/results` | Read filtered counts, recipient rows, events, and time buckets. | [Results and exports](results-and-exports.md) |
 | GET | `/api/campaigns/{id}/export` | Download the filtered snapshot. | [Results and exports](results-and-exports.md) |
-| POST | `/api/campaigns/{id}/recipients/{recipient_id}/events` | Add an operator observation to a recipient history. | [Event corrections](event-corrections.md) |
+| POST | `/api/campaigns/{id}/participants/{participant}/events` | Add an operator observation to a participant’s history. | [Event corrections](event-corrections.md) |
 | GET | `/api/overview` | Read recent campaigns, inventory counts, and operational attention items. | [Overview](overview.md) |
 | GET | `/api/overview/posture` | Read recipient engagement for an SMTP-acceptance cohort. | [Overview](overview.md) |
 

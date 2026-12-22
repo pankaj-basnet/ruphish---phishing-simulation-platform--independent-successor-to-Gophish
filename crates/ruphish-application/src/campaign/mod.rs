@@ -8,6 +8,7 @@ pub mod preparation;
 use crate::{
     auth::Identity,
     delivery::MessageInput,
+    reporting::{Mode, ParticipantReference, Pseudonym},
     resources::{Error, Resource},
 };
 pub use ruphish_domain::campaign::*;
@@ -66,7 +67,7 @@ pub struct Create {
     /// Caller-scoped launch key and canonical request digest.
     pub idempotency: Option<(String, String)>,
     /// Reporting identity mode, fixed with the audience.
-    pub reporting: crate::reporting::Mode,
+    pub reporting: Mode,
 }
 /// Immutable selection metadata retained after consuming a group's recipients.
 pub struct PreparedGroup {
@@ -120,23 +121,33 @@ pub struct RecipientResult {
     /// Scheduled, next or last delivery time in UTC seconds.
     pub due: i64,
 }
-/// A recipient's Gophish-compatible progress, derived from its delivery and recorded events.
+/// One pseudonymous campaign's participant with its delivery; it carries no recipient identity.
+pub struct ParticipantResult {
+    /// How reporting presents the participant.
+    pub participant: Pseudonym,
+    /// Current state of the participant's delivery.
+    pub delivery: DeliveryState,
+    /// Scheduled, next or last delivery time in UTC seconds.
+    pub due: i64,
+}
+/// One audience member's Gophish-compatible progress, derived from its delivery and recorded
+/// events.
 pub struct Progress {
-    /// Engagement evidence from the recipient's events.
+    /// Current state of the member's delivery.
+    pub delivery: DeliveryState,
+    /// Engagement evidence from the member's events.
     pub evidence: ruphish_domain::reporting::Observations,
     /// Legacy result status from [`recipient_status`].
     pub status: &'static str,
     /// Delivery due time in UTC seconds.
     pub send_date: i64,
-    /// Latest recorded recipient event in UTC seconds, or the campaign creation time.
+    /// Latest recorded event of the member in UTC seconds, or the campaign creation time.
     pub modified_date: Option<i64>,
 }
-/// Committed campaign history, with string-encoded legacy detail JSON.
+/// Committed identified campaign history, with string-encoded legacy detail JSON.
 pub struct Event {
     /// Immutable coarse request categories; absent for historical or non-client observations.
     pub client: Option<ruphish_domain::events::client_info::Info>,
-    /// Current event row and edit state on recipient reads.
-    pub record: Option<crate::event_edit::Record>,
     /// Stable recipient identity; unknown for ambiguous historical observations.
     pub recipient_id: Option<i64>,
     /// Stable internal cursor.
@@ -150,12 +161,53 @@ pub struct Event {
     /// Legacy string-encoded JSON.
     pub details: String,
 }
+/// Committed pseudonymous campaign history, without identity or client metadata.
+pub struct ParticipantEvent {
+    /// The participant, or none for campaign-wide events.
+    pub participant: Option<Pseudonym>,
+    /// Stable internal cursor.
+    pub id: i64,
+    /// Event time.
+    pub time: String,
+    /// Legacy event name.
+    pub message: String,
+    /// Legacy string-encoded JSON.
+    pub details: String,
+}
+/// A campaign's audience and history, typed by its reporting mode. A pseudonymous audience is
+/// read without recipient identity, so nothing can leak by forgetting to erase it.
+pub enum Audience {
+    /// Recipients and events with their audience identity.
+    Identified {
+        /// Recipient snapshots and public progression.
+        recipients: Vec<RecipientResult>,
+        /// Ordered committed history.
+        events: Vec<Event>,
+    },
+    /// Participants and events by pseudonym.
+    Pseudonymous {
+        /// Participants in allocation order.
+        participants: Vec<ParticipantResult>,
+        /// Ordered committed history.
+        events: Vec<ParticipantEvent>,
+    },
+}
+impl Audience {
+    /// The reporting mode this audience was read in.
+    pub fn mode(&self) -> Mode {
+        match self {
+            Self::Identified { .. } => Mode::Identified,
+            Self::Pseudonymous { .. } => Mode::Pseudonymous,
+        }
+    }
+}
 /// Shared campaign with frozen authored content and immutable audience.
 pub struct Campaign {
     /// Server-assigned creator and last-editor attribution.
     pub attribution: ruphish_domain::attribution::Attribution,
 
-    /// Current shared source groups, if provenance was recorded at creation.
+    /// Current shared source groups of an identified campaign, if provenance was recorded at
+    /// creation; group membership is identity, so a pseudonymous campaign never loads them.
     pub groups: Vec<Resource>,
     /// Campaign identifier.
     pub id: i64,
@@ -175,57 +227,76 @@ pub struct Campaign {
     pub url: String,
     /// Frozen authored resources; transport settings and credentials are not historical content.
     pub resources: Vec<Resource>,
-    /// Recipient snapshots and public progression.
-    pub results: Vec<RecipientResult>,
-    /// Ordered committed history.
-    pub events: Vec<Event>,
+    /// Audience and committed history, as the reporting mode may present them.
+    pub audience: Audience,
     /// Effective immutable capture defaults/overrides.
     pub policy: Option<InteractionPolicy>,
-    /// Reporting identity mode; campaigns without recorded policy are identified.
-    pub reporting: crate::reporting::Mode,
 }
 impl Campaign {
-    /// Each recipient's progress from its delivery and recorded events, the only authorities
-    /// for delivery and engagement. Ambiguous historical addresses remain unassigned, as in
-    /// analysis.
+    /// Each audience member's progress from its delivery and recorded events, the only
+    /// authorities for delivery and engagement, keyed by recipient identity or by participant
+    /// number. Ambiguous historical addresses remain unassigned, as in analysis.
     pub fn progress(&self, now: i64) -> std::collections::HashMap<i64, Progress> {
-        let mut history: std::collections::HashMap<_, _> = self
-            .results
-            .iter()
-            .map(|result| (result.id, Recorded::default()))
-            .collect();
-        for event in &self.events {
-            if let Some(recorded) = event.recipient_id.and_then(|id| history.get_mut(&id)) {
-                recorded.evidence.record(&event.message, false);
-                if let Ok(time) = crate::datetime::parse_stored(&event.time) {
-                    recorded.latest = recorded.latest.max(Some(time.as_second()));
-                }
-            }
-        }
         let created = crate::datetime::parse_stored(&self.created)
             .ok()
             .map(|time| time.as_second());
-        self.results
-            .iter()
-            .filter_map(|result| {
-                let recorded = history.remove(&result.id)?;
-                Some((
-                    result.id,
-                    Progress {
-                        status: recipient_status(
-                            result.delivery,
-                            result.due,
-                            now,
-                            &recorded.evidence,
-                        ),
-                        evidence: recorded.evidence,
-                        send_date: result.due,
-                        modified_date: recipient_modified(recorded.latest, created),
-                    },
-                ))
-            })
-            .collect()
+        match &self.audience {
+            Audience::Identified { recipients, events } => derive_progress(
+                recipients.iter().map(|r| (r.id, r.delivery, r.due)),
+                events
+                    .iter()
+                    .filter_map(|e| Some((e.recipient_id?, e.message.as_str(), e.time.as_str()))),
+                created,
+                now,
+            ),
+            Audience::Pseudonymous {
+                participants,
+                events,
+            } => derive_progress(
+                participants
+                    .iter()
+                    .map(|p| (p.participant.number, p.delivery, p.due)),
+                events.iter().filter_map(|e| {
+                    let participant = e.participant.as_ref()?;
+                    Some((participant.number, e.message.as_str(), e.time.as_str()))
+                }),
+                created,
+                now,
+            ),
+        }
     }
+}
+/// The single derivation of progress, from `(member, delivery, due)` and
+/// `(member, message, time)` rows.
+fn derive_progress<'a>(
+    members: impl Iterator<Item = (i64, DeliveryState, i64)>,
+    events: impl Iterator<Item = (i64, &'a str, &'a str)>,
+    created: Option<i64>,
+    now: i64,
+) -> std::collections::HashMap<i64, Progress> {
+    let mut history: std::collections::HashMap<i64, Recorded> = std::collections::HashMap::new();
+    for (member, message, time) in events {
+        let recorded = history.entry(member).or_default();
+        recorded.evidence.record(message, false);
+        if let Ok(time) = crate::datetime::parse_stored(time) {
+            recorded.latest = recorded.latest.max(Some(time.as_second()));
+        }
+    }
+    members
+        .map(|(member, delivery, due)| {
+            let recorded = history.remove(&member).unwrap_or_default();
+            (
+                member,
+                Progress {
+                    status: recipient_status(delivery, due, now, &recorded.evidence),
+                    delivery,
+                    evidence: recorded.evidence,
+                    send_date: due,
+                    modified_date: recipient_modified(recorded.latest, created),
+                },
+            )
+        })
+        .collect()
 }
 /// Summary counts derived from the same evidence as each recipient's progress.
 pub fn progression(progress: &std::collections::HashMap<i64, Progress>) -> [i64; 5] {
@@ -235,7 +306,7 @@ pub fn progression(progress: &std::collections::HashMap<i64, Progress>) -> [i64;
     }
     summary.counts
 }
-/// What one recipient's events record.
+/// What one audience member's events record.
 #[derive(Default)]
 struct Recorded {
     evidence: ruphish_domain::reporting::Observations,
@@ -260,8 +331,6 @@ pub struct DeliveryView {
     pub next_cursor: Option<String>,
     /// Cursor for another page only when additional rows exist.
     pub next_after: Option<i64>,
-    /// Most recent fifty sanitized activity records, newest first.
-    pub activity: Vec<Event>,
     /// Compact campaign metadata; does not load bodies or legacy result arrays.
     pub campaign: CampaignHeader,
     /// State/count pairs over the whole campaign.
@@ -289,6 +358,8 @@ pub struct CampaignHeader {
     pub id: i64,
     /// Display name.
     pub name: String,
+    /// How this campaign's reporting refers to its participants.
+    pub reporting: Mode,
     /// Lifecycle state.
     pub status: CampaignStatus,
     /// Initial launch timestamp.
@@ -321,20 +392,17 @@ pub struct CampaignResource {
     /// Current shared resource name; absent if the resource is unavailable.
     pub name: Option<String>,
 }
-/// Recipient-specific history, independently paged from campaign-wide activity.
-pub struct RecipientHistory {
+/// One recipient's transport attempts, for operating delivery in both reporting modes. It never
+/// contains engagement, which reporting presents per participant.
+pub struct AttemptHistory {
     /// Persistent result ID within the authorized campaign.
     pub result_id: i64,
     /// Recipient mailbox from the saved campaign snapshot.
     pub email: String,
     /// Most recent attempts, descending by generation.
     pub attempts: Vec<Attempt>,
-    /// Most recent sanitized recipient events, descending by event ID.
-    pub events: Vec<Event>,
     /// Exclusive upper bound for an older page of attempts.
     pub next_attempt: Option<i64>,
-    /// Exclusive upper bound for an older page of events.
-    pub next_event: Option<i64>,
 }
 /// One recipient's delivery state and committed transport history.
 pub struct DeliveryItem {
@@ -342,6 +410,9 @@ pub struct DeliveryItem {
     pub attempt_count: i64,
     /// Internal cursor for pagination and mutation.
     pub id: i64,
+    /// Reporting reference of an identified campaign's recipient. A pseudonymous campaign has
+    /// none here: the delivery view must not connect an address to its participant.
+    pub participant: Option<ParticipantReference>,
     /// Public recipient identifier.
     pub rid: String,
     /// Snapshot mailbox.
@@ -468,15 +539,14 @@ pub trait Repository: drafts::Repository + crate::event_edit::Repository + Send 
             ruphish_domain::pagination::SortedPage<ruphish_domain::pagination::DeliverySort>,
         >,
     ) -> Result<DeliveryView, Error>;
-    /// Read recipient history after authorization, bounded to 100 items per stream.
-    async fn recipient_history(
+    /// Read one recipient's transport attempts after authorization, bounded to 100 items.
+    async fn delivery_attempts(
         &self,
         caller: Identity,
         campaign: i64,
         result: i64,
-        before_attempt: Option<i64>,
-        before_event: Option<i64>,
-    ) -> Result<RecipientHistory, Error>;
+        before: Option<i64>,
+    ) -> Result<AttemptHistory, Error>;
     /// Retry known failure, or explicitly reconcile uncertainty, using current generation.
     async fn resolve(
         &self,

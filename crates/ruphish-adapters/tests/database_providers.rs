@@ -16,6 +16,9 @@ use sqlx::{
 };
 use std::path::PathBuf;
 
+#[path = "support/identified.rs"]
+mod identified;
+use identified::Identified;
 #[path = "support/reporting_filters.rs"]
 mod reporting_filters;
 
@@ -335,19 +338,17 @@ async fn mysql_event_edits_preserve_history_and_reopen() {
         .unwrap();
     let history = reopened
         .campaigns()
-        .recipient_history(event_edits::OWNER, 10, 11, None, None)
+        .participant_events(event_edits::OWNER, 10, &event_edits::who(11), None)
         .await
         .unwrap();
-    assert!(!history.events.iter().any(|e| e.id == 101));
+    assert!(!history.events.iter().any(|e| e.record.id == 101));
     assert!(
         history
             .events
             .iter()
-            .find(|e| e.id == 102)
+            .find(|e| e.record.id == 102)
             .unwrap()
             .record
-            .as_ref()
-            .unwrap()
             .edited
     );
     reopened.close().await;
@@ -395,19 +396,17 @@ async fn postgres_event_edits_preserve_history_and_reopen() {
         .unwrap();
     let history = reopened
         .campaigns()
-        .recipient_history(event_edits::OWNER, 10, 11, None, None)
+        .participant_events(event_edits::OWNER, 10, &event_edits::who(11), None)
         .await
         .unwrap();
-    assert!(!history.events.iter().any(|e| e.id == 101));
+    assert!(!history.events.iter().any(|e| e.record.id == 101));
     assert!(
         history
             .events
             .iter()
-            .find(|e| e.id == 102)
+            .find(|e| e.record.id == 102)
             .unwrap()
             .record
-            .as_ref()
-            .unwrap()
             .edited
     );
     reopened.close().await;
@@ -786,16 +785,18 @@ async fn profile_credentials(
     persisted
 }
 
-async fn workflows(db: &Database, inspect: &mut Inspector) {
+async fn workflows(db: &Database, inspect: &mut Inspector, config: Config) {
     assert_viewer(inspect).await;
-    workflows_with_commit_fault(db, inspect, None).await;
+    let (actor, input, now) = workflows_with_commit_fault(db, inspect, None).await;
+    pseudonymous_campaigns::exercise(config, inspect, actor, input, now + 4000).await;
 }
 
+/// Returns the caller, a launchable input and the workflow clock for further scenarios.
 async fn workflows_with_commit_fault(
     db: &Database,
     inspect: &mut Inspector,
     fault: Option<&std::sync::atomic::AtomicBool>,
-) {
+) -> (auth::Identity, campaign::Create, i64) {
     let accounts = db.accounts();
     db.bootstrap(
         Some("Provider fixture password 42!".into()),
@@ -1577,8 +1578,8 @@ async fn workflows_with_commit_fault(
         b.unwrap().id,
         "idempotent launch returns the same campaign"
     );
-    assert_eq!(campaign.results.len(), 1);
-    reporting_filters::contract(db, actor, campaign.id, campaign.results[0].id).await;
+    assert_eq!(campaign.results().len(), 1);
+    reporting_filters::contract(db, actor, campaign.id, campaign.results()[0].id).await;
     assert!(matches!(
         resources
             .delete(
@@ -1656,7 +1657,7 @@ async fn workflows_with_commit_fault(
     left.unwrap();
     right.unwrap();
     let public = db.interactions();
-    let rid = &campaign.results[0].rid;
+    let rid = &campaign.results()[0].rid;
     public
         .interact(
             "https://training.example.test",
@@ -1711,10 +1712,13 @@ async fn workflows_with_commit_fault(
         "transport retries are acknowledged without duplicating events"
     );
     assert_eq!(analysis.progression, [1, 1, 1, 1, 0]);
-    assert_eq!(analysis.recipients.len(), 1);
+    assert_eq!(analysis.rows.identified().unwrap().0.len(), 1);
     assert_eq!(
         analysis
-            .events
+            .rows
+            .identified()
+            .unwrap()
+            .1
             .iter()
             .filter(|e| e.password_present == Some(true))
             .count(),
@@ -1736,8 +1740,8 @@ async fn workflows_with_commit_fault(
         .await
         .unwrap();
     assert_eq!(filtered.totals, [0, 0, 0, 1, 0]);
-    assert_eq!(filtered.recipients.len(), 1);
-    assert_eq!(filtered.events.len(), 1);
+    assert_eq!(filtered.rows.identified().unwrap().0.len(), 1);
+    assert_eq!(filtered.rows.identified().unwrap().1.len(), 1);
     let recipient_csv = db
         .reporting()
         .export(actor, campaign.id, filter(), "csv", "recipients")
@@ -1832,15 +1836,17 @@ async fn workflows_with_commit_fault(
         .await
         .unwrap();
     assert_eq!(recipient.totals, [1, 2, 2, 3, 0]);
+    let participant =
+        identified::participant(&*campaigns, actor, campaign.id, claim.result_id).await;
     let history = campaigns
-        .recipient_history(actor, campaign.id, claim.result_id, None, None)
+        .participant_events(actor, campaign.id, &participant, None)
         .await
         .unwrap();
     assert_eq!(
         history
             .events
             .iter()
-            .filter(|event| event.message == "Submitted Data")
+            .filter(|event| event.record.current.kind.label() == "Submitted Data")
             .count(),
         3
     );
@@ -2046,7 +2052,7 @@ async fn workflows_with_commit_fault(
     assert!(campaigns.arm(&retry, now + 1224).await.unwrap());
     campaigns.finish(&retry, Ok(()), now + 1224).await.unwrap();
     let history = campaigns
-        .recipient_history(actor, uncertain.id, retry.result_id, None, None)
+        .delivery_attempts(actor, uncertain.id, retry.result_id, None)
         .await
         .unwrap();
     assert_eq!(history.attempts.len(), 2);
@@ -2054,7 +2060,9 @@ async fn workflows_with_commit_fault(
     assert_eq!(history.attempts[1].state.as_str(), "unknown");
     campaigns.delete(actor, uncertain.id).await.unwrap();
     assert!(campaigns.get(actor, uncertain.id).await.is_err());
-    event_writes::exercise(db, inspect, actor, input, now + 2000).await;
+    event_writes::exercise(db, inspect, actor, input.clone(), now + 2000).await;
+    pseudonymous_reporting::exercise(db, inspect, actor, input.clone(), now + 3000).await;
+    (actor, input, now)
 }
 
 #[tokio::test]
@@ -2071,7 +2079,7 @@ async fn sqlite_provider_contract() {
         .await
         .unwrap(),
     );
-    workflows(&db, &mut storage).await;
+    workflows(&db, &mut storage, Config::Sqlite { path: path.clone() }).await;
     drop(storage);
     let peer = database::open(Config::Sqlite { path: path.clone() }, Policy::default())
         .await
@@ -2170,7 +2178,7 @@ async fn mysql_provider_contract() {
     );
     session_history::check(&db.sessions(), &peer.sessions()).await;
     let mut inspect = Inspector::Mysql(inspector);
-    workflows(&db, &mut inspect).await;
+    workflows(&db, &mut inspect, Config::MySql(config.clone())).await;
     last_admin_race(&db, &peer).await;
     peer.close().await;
     db.close().await;
@@ -2648,10 +2656,10 @@ async fn mysql_upgrades_every_legacy_version_preserving_identity_and_recoverable
         };
         assert_eq!(targets[0].email, "elise@example.test");
         let campaign = db.campaigns().get(user.identity, 13).await.unwrap();
-        assert_eq!(campaign.events[0].id, 51);
-        assert_eq!(campaign.results[0].rid, "legacy-rid");
+        assert_eq!(campaign.events()[0].id, 51);
+        assert_eq!(campaign.results()[0].rid, "legacy-rid");
         let progress = &campaign.progress(ruphish_application::datetime::now().as_second())
-            [&campaign.results[0].id];
+            [&campaign.results()[0].id];
         assert_eq!(
             progress.status, "Submitted Data",
             "submission takes precedence over a click at {version}"
@@ -2670,7 +2678,7 @@ async fn mysql_upgrades_every_legacy_version_preserving_identity_and_recoverable
             ),
             "the latest imported event is the modification time at {version}"
         );
-        assert!(campaign.events[0].details.is_empty());
+        assert!(campaign.events()[0].details.is_empty());
         assert_eq!(
             campaign.created,
             if version < 20170828220440 {
@@ -3469,7 +3477,7 @@ async fn postgres_provider_contract() {
         .unwrap();
     session_history::check(&db.sessions(), &peer.sessions()).await;
     let mut previous = Inspector::Postgres(postgres_inspect(&config).await);
-    workflows(&db, &mut previous).await;
+    workflows(&db, &mut previous, Config::Postgres(config.clone())).await;
     last_admin_race(&db, &peer).await;
     peer.close().await;
     db.close().await;
@@ -4317,6 +4325,10 @@ mod client_observations;
 mod event_writes;
 #[path = "support/participants.rs"]
 mod participants;
+#[path = "support/pseudonymous_campaigns.rs"]
+mod pseudonymous_campaigns;
+#[path = "support/pseudonymous_reporting.rs"]
+mod pseudonymous_reporting;
 use query_work::Inspector;
 
 #[path = "../../../tests/support/connection.rs"]

@@ -288,6 +288,7 @@ Ruphish sends POST requests with `Content-Type: application/json`, `X-Ruphish-Ev
 
 ```json
 {
+  "reporting_mode": "identified",
   "campaign_id": 1,
   "email": "ada@example.com",
   "time": "2026-11-03T12:00:00Z",
@@ -303,12 +304,36 @@ Ruphish sends POST requests with `Content-Type: application/json`, `X-Ruphish-Ev
 
 | Attribute | Type | Contract |
 | --- | --- | --- |
+| reporting_mode | string | `identified` or `pseudonymous`; selects the remaining fields. |
 | campaign_id | integer | Campaign identity. |
-| email | string | Campaign recipient address. |
+| email | string | Campaign recipient address, or empty for campaign-wide events. |
 | time | string | Event timestamp in RFC 3339 UTC. |
 | message | string | Recorded event label, such as `Clicked Link`. |
 | details | string | JSON-encoded sanitized details, or an empty string when none are retained; it is not an object in the outer payload. |
 | client | object or null | Coarse browser, OS, and device categories; see [client observations](results-and-exports.md#client-observations). |
+
+### Pseudonymous campaigns
+
+An event of a [pseudonymous campaign](results-and-exports.md#reporting-mode) has `participant` in place of `email`, null for campaign-wide events, and no `client`:
+
+```json
+{
+  "reporting_mode": "pseudonymous",
+  "campaign_id": 1,
+  "participant": {
+    "reference": "5f0c6d0e9b7a4c0f8a4be2c1d3f60718",
+    "number": 1,
+    "label": "participant-1@pseudonymous.invalid"
+  },
+  "time": "2026-11-03T12:00:00Z",
+  "message": "Clicked Link",
+  "details": ""
+}
+```
+
+Retries present the event in the same mode. If the stored participant cannot be read, the event is not sent.
+
+### Validation and acknowledgement
 
 Validation sends this body instead of an event:
 

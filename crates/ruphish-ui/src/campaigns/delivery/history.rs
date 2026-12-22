@@ -3,6 +3,15 @@ use crate::api::error::ApiError;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Where an older page continues in each stream; a stream without a cursor is fully loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursors {
+    /// Exclusive bound for older delivery attempts.
+    pub attempt: Option<i64>,
+    /// Exclusive bound for older participant events.
+    pub event: Option<i64>,
+}
+
 #[derive(Clone, Default)]
 /// Confirmed history and the request currently owned by one expanded recipient.
 pub struct History {
@@ -51,8 +60,9 @@ impl History {
             self.active = None;
         }
     }
-    /// Start a bounded request, suppressing parallel loads for this recipient.
-    pub fn begin(&mut self, older: bool) -> Option<(u64, String)> {
+    /// Start a bounded request, suppressing parallel loads for this recipient. The newest pages
+    /// have no cursors.
+    pub fn begin(&mut self, older: bool) -> Option<(u64, Cursors)> {
         if !self.open
             || self.loading()
             || (older && self.next_attempt.is_none() && self.next_event.is_none())
@@ -63,16 +73,15 @@ impl History {
         self.active = Some((self.sequence, older));
         self.retry_older = older;
         self.error = None;
-        let query = if older {
-            format!(
-                "?before_attempt={}&before_event={}",
-                self.next_attempt.unwrap_or(0),
-                self.next_event.unwrap_or(0)
-            )
+        let cursors = if older {
+            Cursors {
+                attempt: self.next_attempt,
+                event: self.next_event,
+            }
         } else {
-            String::new()
+            Cursors::default()
         };
-        Some((self.sequence, query))
+        Some((self.sequence, cursors))
     }
     /// Accept current responses before changing records, cursors or failure state.
     pub fn finish(&mut self, request: u64, result: Result<Value, ApiError>) {
@@ -266,8 +275,14 @@ mod tests {
         let (first, _) = h.begin(false).unwrap();
         assert!(h.begin(false).is_none());
         h.finish(first,Ok(json!({"attempts":[{"generation":2,"state":"submitting"}],"events":[{"id":102}],"next_event":102,"next_attempt":2})));
-        let (old, query) = h.begin(true).unwrap();
-        assert_eq!(query, "?before_attempt=2&before_event=102");
+        let (old, cursors) = h.begin(true).unwrap();
+        assert_eq!(
+            cursors,
+            Cursors {
+                attempt: Some(2),
+                event: Some(102)
+            }
+        );
         h.finish(old, Err(ApiError::local("Connection failed".into())));
         assert!(h.open);
         assert_eq!(h.events.len(), 1);
@@ -319,7 +334,13 @@ mod tests {
         );
         assert_eq!(h.next_event, Some(104));
         let (r, q) = h.begin(true).unwrap();
-        assert_eq!(q, "?before_attempt=0&before_event=104");
+        assert_eq!(
+            q,
+            Cursors {
+                attempt: None,
+                event: Some(104)
+            }
+        );
         h.finish(
             r,
             Ok(json!({"events":[{"id":103},{"id":2}],"next_event":2})),

@@ -275,7 +275,7 @@ pub async fn contract(db: &Database) {
     let progress = campaign.progress(due);
     assert_eq!(
         campaign
-            .results
+            .results()
             .iter()
             .map(|r| (r.id, r.delivery, progress[&r.id].status))
             .collect::<Vec<_>>(),
@@ -305,12 +305,12 @@ pub async fn contract(db: &Database) {
         [101, 102, 105].map(|id| progress[&id].modified_date),
         [Some(sent + 300), Some(1_582_979_696), Some(sent)]
     );
-    assert_eq!(campaign.results[0].recipient.position, "Historical role");
+    assert_eq!(campaign.results()[0].recipient.position, "Historical role");
     // Imported report state comes from the imported report event (207), not a stored flag.
     assert!(progress[&101].evidence.reported);
     assert_eq!(
         campaign
-            .events
+            .events()
             .iter()
             .map(|e| (e.id, e.recipient_id, e.message.as_str()))
             .collect::<Vec<_>>(),
@@ -328,13 +328,18 @@ pub async fn contract(db: &Database) {
     );
     assert!(
         campaign
-            .events
+            .events()
             .iter()
             .all(|e| e.details.is_empty() && e.client.is_none())
     );
     // An imported event whose address matched no recipient keeps it through its attribution.
     assert_eq!(
-        campaign.events.iter().find(|e| e.id == 209).unwrap().email,
+        campaign
+            .events()
+            .iter()
+            .find(|e| e.id == 209)
+            .unwrap()
+            .email,
         "missing@example.test"
     );
     assert_eq!(

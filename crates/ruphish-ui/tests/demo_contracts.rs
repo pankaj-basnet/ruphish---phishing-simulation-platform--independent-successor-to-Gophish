@@ -89,7 +89,11 @@ fn demo_responses_decode_through_the_existing_contracts() {
     decode::<campaign_reads::Directory>(&values, "/api/campaigns/directory");
     decode::<campaign_reads::Delivery>(&values, "/api/campaigns/3/delivery");
     decode::<campaign_reads::Results>(&values, "/api/campaigns/3/results");
-    decode::<campaign_reads::History>(&values, "/api/campaigns/3/recipients/30001/history");
+    decode::<campaign_reads::Attempts>(&values, "/api/campaigns/3/delivery/30001/attempts");
+    decode::<campaign_reads::ParticipantHistory>(
+        &values,
+        &format!("/api/campaigns/3/participants/{:032x}/events", 30001),
+    );
     decode::<campaign_reads::Draft>(&values, "/api/campaign-drafts/1");
     decode::<campaign_workflow::Review>(&values, "review");
     for state in [

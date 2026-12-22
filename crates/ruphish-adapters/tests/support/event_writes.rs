@@ -55,8 +55,8 @@ pub(super) async fn exercise(
     let campaigns = db.campaigns();
     let mut pseudonymous = input.clone();
     let created = campaigns.create(actor, input, now).await.unwrap();
-    assert_eq!(created.reporting, Mode::Identified);
-    let recipient = &created.results[0];
+    assert_eq!(created.audience.mode(), Mode::Identified);
+    let recipient = &created.results()[0];
     let address = recipient.recipient.email.clone();
     // Status and dates are derived from the delivery and the recipient's events at each step.
     let (campaign_id, recipient_id) = (created.id, recipient.id);
@@ -178,15 +178,16 @@ pub(super) async fn exercise(
     }
     let observed = campaigns.get(actor, created.id).await.unwrap();
     let opened = observed
-        .events
+        .events()
         .iter()
         .find(|e| e.message == "Email Opened")
         .unwrap();
+    let participant = identified::participant(&*campaigns, actor, created.id, recipient.id).await;
     let added = campaigns
         .change_event(
             actor,
             created.id,
-            recipient.id,
+            &participant,
             ruphish_domain::events::edit::Change {
                 request_id: "event-writer-operator".into(),
                 event_id: None,
@@ -216,9 +217,19 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-    let source = |id: i64| analysis.events.iter().find(|e| e.id == id).unwrap().source;
+    let source = |id: i64| {
+        analysis
+            .rows
+            .identified()
+            .unwrap()
+            .1
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .source
+    };
     let written: Vec<Written> = saved
-        .events
+        .events()
         .iter()
         .map(|e| Written {
             message: e.message.clone(),
@@ -292,25 +303,25 @@ pub(super) async fn exercise(
         ],
         "each writer stores its kind, recipient address, closed metadata, provenance and request categories"
     );
-    assert_eq!(saved.events.last().unwrap().id, added.id);
+    assert_eq!(saved.events().last().unwrap().id, added.id);
     events_reference_participants(
         inspect,
         created.id,
-        i64::try_from(saved.events.len() - 1).unwrap(),
+        i64::try_from(saved.events().len() - 1).unwrap(),
         1,
     )
     .await;
 
     // Drain the outbox: denied deliveries reschedule, so each job is attempted once here.
     let mut attempts = Vec::new();
-    for _ in 0..saved.events.len() {
+    for _ in 0..saved.events().len() {
         integrations.deliver_webhooks().await.unwrap();
         attempts = integrations.webhook(actor, hook.id).await.unwrap().history;
     }
     let mut delivered: Vec<i64> = attempts.iter().filter_map(|run| run.event_id).collect();
     delivered.sort_unstable();
     let published: Vec<i64> = saved
-        .events
+        .events()
         .iter()
         .filter(|e| source(e.id) != Source::Operator)
         .map(|e| e.id)
@@ -326,7 +337,7 @@ pub(super) async fn exercise(
         |campaign: &campaign::Campaign| campaign.progress(now)[&recipient.id].evidence.reported;
     assert!(reported(&saved));
     let report = saved
-        .events
+        .events()
         .iter()
         .find(|e| e.message == "Email Reported")
         .unwrap();
@@ -334,7 +345,7 @@ pub(super) async fn exercise(
         .change_event(
             actor,
             created.id,
-            recipient.id,
+            &participant,
             ruphish_domain::events::edit::Change {
                 request_id: "event-writer-retract-report".into(),
                 event_id: Some(report.id),
@@ -369,9 +380,12 @@ pub(super) async fn exercise(
     assert_eq!(analysis.unique[4], 0);
     assert_eq!(
         analysis
-            .recipients
+            .rows
+            .identified()
+            .unwrap()
+            .0
             .iter()
-            .find(|r| r.id == recipient.id)
+            .find(|r| r.subject.id == recipient.id)
             .unwrap()
             .counts[4],
         0
@@ -383,16 +397,25 @@ pub(super) async fn exercise(
     pseudonymous.name = "Pseudonymous reporting".into();
     pseudonymous.reporting = Mode::Pseudonymous;
     let launched = campaigns.create(actor, pseudonymous, now).await.unwrap();
-    assert_eq!(launched.reporting, Mode::Pseudonymous);
+    assert_eq!(launched.audience.mode(), Mode::Pseudonymous);
     assert_eq!(
-        campaigns.get(actor, launched.id).await.unwrap().reporting,
+        campaigns
+            .get(actor, launched.id)
+            .await
+            .unwrap()
+            .audience
+            .mode(),
         Mode::Pseudonymous
     );
+    let delivery = campaigns
+        .deliveries(actor, launched.id, 0, 1)
+        .await
+        .unwrap();
     for action in [interactions::Action::Open, submission(), submission()] {
         db.interactions()
             .interact(
                 "https://training.example.test",
-                &launched.results[0].rid,
+                &delivery.items[0].rid,
                 action,
                 now + 1207,
             )

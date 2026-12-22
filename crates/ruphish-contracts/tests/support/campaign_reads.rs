@@ -5,6 +5,111 @@ fn snapshots() -> Value {
     serde_json::from_str(include_str!("../campaign-read-snapshots.json")).unwrap()
 }
 
+fn identified_events(results: &Results) -> &[ResultEvent] {
+    match &results.rows {
+        ResultRows::Identified { events, .. } => events,
+        ResultRows::Pseudonymous { .. } => panic!("identified fixture"),
+    }
+}
+
+/// The analysis fixture as a pseudonymous campaign reports it.
+fn pseudonymous_analysis() -> Value {
+    let mut value = snapshots()["analysis"].clone();
+    let object = value.as_object_mut().unwrap();
+    object.remove("recipients");
+    object.insert("reporting_mode".into(), json!("pseudonymous"));
+    let participant = json!({
+        "reference": "0f3c9a1b2d4e5f60718293a4b5c6d7e8",
+        "number": 1,
+        "label": "participant-1@pseudonymous.invalid"
+    });
+    object.insert(
+        "participants".into(),
+        json!([{"participant": participant, "delivery": "accepted", "counts": {"accepted": 1, "opened": 1, "clicked": 0, "submitted": 0, "reported": 0}}]),
+    );
+    for event in object["events"].as_array_mut().unwrap() {
+        let event = event.as_object_mut().unwrap();
+        for identity in ["email", "recipient_id", "client"] {
+            event.remove(identity);
+        }
+        event.insert("participant".into(), participant.clone());
+    }
+    value
+}
+
+#[test]
+fn pseudonymous_results_carry_pseudonyms_and_never_identity_fields() {
+    let decoded: Results = serde_json::from_value(pseudonymous_analysis()).unwrap();
+    let ResultRows::Pseudonymous {
+        participants,
+        events,
+    } = &decoded.rows
+    else {
+        panic!("pseudonymous rows");
+    };
+    assert_eq!(
+        participants[0].participant.label,
+        "participant-1@pseudonymous.invalid"
+    );
+    assert!(events.iter().all(|event| event.participant.is_some()));
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(encoded["reporting_mode"], "pseudonymous");
+    for row in encoded["participants"].as_array().unwrap() {
+        assert!(row.get("email").is_none() && row.get("name").is_none() && row.get("id").is_none());
+    }
+    for event in encoded["events"].as_array().unwrap() {
+        for identity in ["email", "recipient_id", "client"] {
+            assert!(event.get(identity).is_none(), "{identity}");
+        }
+    }
+    // A pseudonymous page cannot be read as identified, nor carry recipients.
+    let mut mixed = pseudonymous_analysis();
+    mixed["reporting_mode"] = json!("identified");
+    assert!(serde_json::from_value::<Results>(mixed).is_err());
+    let mut untagged = pseudonymous_analysis();
+    untagged.as_object_mut().unwrap().remove("reporting_mode");
+    assert!(serde_json::from_value::<Results>(untagged).is_err());
+}
+
+#[test]
+fn pseudonymous_campaign_details_have_no_place_for_identity() {
+    use crate::campaign::details::Audience;
+    let participant =
+        json!({"reference":"a".repeat(32),"number":1,"label":"participant-1@pseudonymous.invalid"});
+    let event = json!({"campaign_id":3,"participant":participant,"time":"2026-10-19T13:26:28Z","message":"Clicked Link","details":""});
+    let details = json!({
+        "reporting_mode":"pseudonymous",
+        "participants":[{"participant":participant,"status":"Clicked Link","reported":false,"send_date":null,"modified_date":null}],
+        "timeline":[event]
+    });
+    let decoded: Audience = serde_json::from_value(details.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), details);
+    // Identity supplied beside the pseudonym is not retained by the contract.
+    let mut leaking = details.clone();
+    leaking["groups"] = json!([{"id":1}]);
+    leaking["results"] = json!([{"id":"rid","email":"ada@example.test"}]);
+    leaking["timeline"][0]["email"] = json!("ada@example.test");
+    leaking["participants"][0]["email"] = json!("ada@example.test");
+    let decoded: Audience = serde_json::from_value(leaking).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), details);
+    let mut untagged = details;
+    untagged.as_object_mut().unwrap().remove("reporting_mode");
+    assert!(serde_json::from_value::<Audience>(untagged).is_err());
+}
+
+#[test]
+fn delivery_rows_state_whether_they_name_a_participant() {
+    let mut value = snapshots()["delivery"].clone();
+    value["items"][0]["participant"] = json!(null);
+    let delivery: Delivery = serde_json::from_value(value.clone()).unwrap();
+    assert!(delivery.items[0].participant.is_none());
+    value["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("participant");
+    assert!(serde_json::from_value::<Delivery>(value).is_err());
+}
+
 #[test]
 fn incomplete_campaign_snapshots_are_errors_instead_of_empty_lists_or_zero_metrics() {
     let fixture = snapshots();
@@ -18,6 +123,7 @@ fn incomplete_campaign_snapshots_are_errors_instead_of_empty_lists_or_zero_metri
     assert_eq!(
         serde_json::from_value::<Results>(fixture["analysis"].clone())
             .unwrap()
+            .summary
             .progression
             .values(),
         [1, 1, 1, 1, 0]
@@ -68,6 +174,7 @@ fn sparse_counts_and_explicit_empty_pages_remain_valid() {
     assert_eq!(
         serde_json::from_value::<Results>(value)
             .unwrap()
+            .summary
             .progression
             .values(),
         [0; 5]
@@ -181,8 +288,8 @@ fn named_metrics_and_classified_observations_reject_missing_or_unknown_values() 
         Some(1792416549),
         None,
     ];
-    assert_eq!(decoded.first_observed.values(), observed);
-    assert_eq!(decoded.last_observed.values(), observed);
+    assert_eq!(decoded.summary.first_observed.values(), observed);
+    assert_eq!(decoded.summary.last_observed.values(), observed);
     for field in ["accepted", "opened", "clicked", "submitted", "reported"] {
         let mut broken = fixture.clone();
         broken["totals"].as_object_mut().unwrap().remove(field);
@@ -222,7 +329,7 @@ fn named_metrics_and_classified_observations_reject_missing_or_unknown_values() 
         let mut value = fixture.clone();
         value["events"][0]["edited"] = edited.clone();
         let decoded: Results = serde_json::from_value(value).unwrap();
-        assert_eq!(json!(decoded.events[0].edited), edited);
+        assert_eq!(json!(identified_events(&decoded)[0].edited), edited);
     }
     for invalid in [Value::Null, json!(0), json!("false")] {
         let mut value = fixture.clone();
@@ -233,7 +340,10 @@ fn named_metrics_and_classified_observations_reject_missing_or_unknown_values() 
         let mut value = fixture.clone();
         value["events"][0]["username_present"] = present.clone();
         let decoded: Results = serde_json::from_value(value).unwrap();
-        assert_eq!(json!(decoded.events[0].username_present), present);
+        assert_eq!(
+            json!(identified_events(&decoded)[0].username_present),
+            present
+        );
     }
     for invalid in [json!("entered-user"), json!(1), json!({"value":"private"})] {
         let mut value = fixture.clone();
@@ -244,7 +354,7 @@ fn named_metrics_and_classified_observations_reject_missing_or_unknown_values() 
     imported["events"][0]["kind"] = json!({"type":"historical","value":"Proxied request"});
     let value: Results = serde_json::from_value(imported).unwrap();
     assert_eq!(
-        value.events[0].kind,
+        identified_events(&value)[0].kind,
         ruphish_domain::events::RecordedKind::Historical("Proxied request".into())
     );
 }

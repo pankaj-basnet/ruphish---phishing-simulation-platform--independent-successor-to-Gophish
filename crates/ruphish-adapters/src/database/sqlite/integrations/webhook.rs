@@ -7,6 +7,7 @@ use ruphish_application::{
     resources::Error,
 };
 use sqlx::Row;
+crate::integrations::payload::repository!(sqlx::SqliteConnection, false);
 #[async_trait::async_trait]
 impl Worker for Integrations {
     async fn tick(&self) -> Result<(), Error> {
@@ -37,18 +38,24 @@ impl WebhookQueue for Integrations {
                 WHERE state='running'
                 AND lease<=?
             "#).bind(clock).execute(&mut *tx).await.map_err(db)?;
-        let row=sqlx::query(r#"
-                SELECT j.id AS job,j.event_id,j.attempt,w.url,w.secret,e.campaign_id,e.email,e.time,e.message,e.details,e.client
+        let row = sqlx::query(
+            r#"
+                SELECT j.id AS job,j.event_id,j.attempt,w.url,w.secret
                 FROM ruphish_webhook_jobs j
                 JOIN webhooks w ON w.id=j.webhook_id
                 JOIN ruphish_webhook_state s ON s.webhook_id=w.id
                 AND s.revision=j.revision
-                JOIN event_history e ON e.id=j.event_id
+                JOIN events e ON e.id=j.event_id
                 WHERE j.state IN ('queued','retry')
                 AND j.due<=?
                 AND w.is_active=1 AND (SELECT webhooks_enabled FROM ruphish_settings WHERE id=1)
                 ORDER BY j.due,j.id LIMIT 1
-            "#).bind(clock).fetch_optional(&mut *tx).await.map_err(db)?;
+            "#,
+        )
+        .bind(clock)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
         let Some(r) = row else {
             tx.commit().await.map_err(db)?;
             return Ok(None);
@@ -56,6 +63,23 @@ impl WebhookQueue for Integrations {
         let id: i64 = r.try_get("job").map_err(db)?;
         let event: i64 = r.try_get("event_id").map_err(db)?;
         let attempt: i64 = r.try_get::<i64, _>("attempt").map_err(db)? + 1;
+        // Built once per attempt from allowlisted event fields in the campaign's reporting mode.
+        let body = match payload(&mut tx, event).await {
+            Ok(body) => body,
+            // Unpresentable state ends this job with a stored reason: it is never sent with another identity,
+            // and it does not hold up the jobs behind it.
+            Err(Error::Internal) => {
+                sqlx::query("UPDATE ruphish_webhook_jobs SET state='failed',code=? WHERE id=?")
+                    .bind(crate::integrations::payload::UNPRESENTABLE)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                tx.commit().await.map_err(db)?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         sqlx::query("UPDATE ruphish_webhook_jobs SET state='running',attempt=?,lease=? WHERE id=?")
             .bind(attempt)
             .bind(clock + 30)
@@ -73,19 +97,6 @@ impl WebhookQueue for Integrations {
         .await
         .map_err(db)?
         .last_insert_rowid();
-        // Serialize once per attempt from immutable, allowlisted event fields. Never raw payloads.
-        let body = crate::integrations::webhook_payload(
-            r.try_get("campaign_id").map_err(db)?,
-            text(&r, "email")?,
-            text(&r, "time")?,
-            text(&r, "message")?,
-            &text(&r, "details")?,
-            crate::participant_privacy::client(
-                r.try_get::<Option<String>, _>("client")
-                    .map_err(db)?
-                    .as_deref(),
-            )?,
-        )?;
         let url = text(&r, "url")?;
         let secret = text(&r, "secret")?;
         tx.commit().await.map_err(db)?;

@@ -32,6 +32,7 @@ Use a Bearer API key. The [common changes](../common-contract-changes.md) explai
 | `Idempotency-Key` | No operation identity for retry. | Optional nonempty header, up to 128 bytes. Reuse only for the same command; a different command under the key conflicts. |
 | Schedule/completion dates | RFC 3339 strings; unset values can be Go zero time. | Nullable RFC 3339 strings. Use null for no deadline or completion. |
 | Attribution and `track_opens` | Absent. | Nullable attribution fields and an explicit boolean open-tracking setting. |
+| `reporting_mode` | Absent. | `identified` or `pseudonymous`. Migrated campaigns are `identified`; a [pseudonymous campaign](../../../../api/results-and-exports.md#reporting-mode) has no recipient fields. |
 | `template`, `page`, `smtp` | Related resource objects loaded from saved resources. | Authored content/sender identity snapshots with resource metadata. SMTP transport stays live; password is omitted and `has_password` added. |
 | `results[].id` | String public recipient token. | Still a string token here. Numeric IDs in analysis/delivery are different identifiers. |
 | `results[].ip`, `latitude`, `longitude` | Could contain network/location data. | Removed. Ruphish keeps no network or location data for recipients. |
@@ -282,6 +283,7 @@ curl --request POST "$RUPHISH_URL/api/campaigns/" \
     "username": "training@example.com",
     "has_password": true
   },
+  "reporting_mode": "identified",
   "results": [
     {
       "id": "AbCd1234",

@@ -45,11 +45,12 @@ fn presence_value(value: Option<bool>) -> String {
 pub(crate) fn table(
     api: Api,
     campaign: StoredValue<String>,
-    recipient: i64,
+    participant: String,
     history: RwSignal<History>,
     editor: RwSignal<Editor>,
 ) -> impl IntoView {
     let i18n = api.i18n;
+    let participant = StoredValue::new(participant);
     crate::shared::navigation::protect_draft(move || {
         editor.with(|s| s.draft.is_some() || s.pending.is_some() || s.busy)
     });
@@ -155,8 +156,9 @@ pub(crate) fn table(
         };
         tasks.spawn(async move {
             let path = format!(
-                "/api/campaigns/{}/recipients/{recipient}/events",
-                campaign.get_value()
+                "/api/campaigns/{}/participants/{}/events",
+                campaign.get_value(),
+                participant.get_value()
             );
             match api
                 .resource_response(

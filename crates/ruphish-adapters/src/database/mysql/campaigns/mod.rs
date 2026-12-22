@@ -11,6 +11,9 @@ use ruphish_domain::{events::Kind as EventKind, reporting::Mode as ReportingMode
 mod idempotency {
     crate::campaigns::idempotency::repository!(sqlx::MySqlConnection, false);
 }
+mod audience {
+    crate::campaigns::audience::repository!(sqlx::MySqlConnection, false);
+}
 use ruphish_application::campaign::idempotency::Operation;
 
 use ruphish_application::datetime;
@@ -175,53 +178,6 @@ async fn load_aggregate(
         .ok_or(Error::NotFound("Campaign"))?;
     let frozen = snapshot(c, id).await?;
     let resources = vec![frozen.template(), frozen.page(), frozen.sender()];
-    let mut results = Vec::new();
-    for r in sqlx::query(
-        "SELECT r.id,r.r_id,r.email,r.first_name,r.last_name,r.position,d.state AS delivery,d.due \
-         FROM results r LEFT JOIN ruphish_delivery d ON d.result_id=r.id \
-         WHERE r.campaign_id=? ORDER BY r.id",
-    )
-    .bind(id)
-    .fetch_all(&mut *c)
-    .await
-    .map_err(storage)?
-    {
-        results.push(RecipientResult {
-            id: r.try_get("id").map_err(storage)?,
-            rid: text(&r, "r_id")?,
-            recipient: Recipient {
-                email: text(&r, "email")?,
-                first_name: text(&r, "first_name")?,
-                last_name: text(&r, "last_name")?,
-                position: text(&r, "position")?,
-            },
-            // Every recipient has a delivery; a missing row is corrupt state, not history.
-            delivery: DeliveryState::from_stored(&text(&r, "delivery")?).ok_or(Error::Internal)?,
-            due: r.try_get("due").map_err(storage)?,
-        });
-    }
-    let mut events = Vec::new();
-    for e in sqlx::query("SELECT * FROM event_history WHERE campaign_id=? ORDER BY id")
-        .bind(id)
-        .fetch_all(&mut *c)
-        .await
-        .map_err(storage)?
-    {
-        events.push(Event {
-            client: crate::participant_privacy::client(
-                e.try_get::<Option<String>, _>("client")
-                    .map_err(storage)?
-                    .as_deref(),
-            )?,
-            record: None,
-            recipient_id: e.try_get("recipient_id").map_err(storage)?,
-            id: e.try_get("id").map_err(storage)?,
-            email: text(&e, "email")?,
-            time: text(&e, "time")?,
-            message: text(&e, "message")?,
-            details: crate::participant_privacy::details(&text(&e, "details")?),
-        });
-    }
     let policy = sqlx::query("SELECT * FROM ruphish_campaign_policy WHERE campaign_id=?")
         .bind(id)
         .fetch_optional(&mut *c)
@@ -242,8 +198,10 @@ async fn load_aggregate(
     let (policy, reporting) = policy.map_or((None, ReportingMode::Identified), |(policy, mode)| {
         (Some(policy), mode)
     });
+    let audience = audience::load(c, id, reporting).await?;
     let mut groups = Vec::new();
-    if include_groups {
+    // Group membership is recipient identity.
+    if include_groups && reporting == ReportingMode::Identified {
         let group_ids: Vec<i64> = sqlx::query_scalar(
             "SELECT group_id FROM ruphish_campaign_groups WHERE campaign_id=? ORDER BY ordinal",
         )
@@ -275,14 +233,12 @@ async fn load_aggregate(
         completed: text(&row, "completed_date")?,
         url: text(&row, "url")?,
         resources,
-        results,
-        events,
+        audience,
         policy,
-        reporting,
     })
 }
 async fn header(c: &mut MySqlConnection, id: i64) -> Result<CampaignHeader, Error> {
-    let row=sqlx::query("SELECT c.created_date,c.user_id,c.edited_by,c.edited_at,c.id,c.name,c.status,c.launch_date,c.send_by_date,c.url,c.template_id,c.page_id,c.smtp_id,json_unquote(json_extract(c.frozen_content,'$.template.name')) AS template_name,json_unquote(json_extract(c.frozen_content,'$.template.content.subject')) AS subject,json_unquote(json_extract(c.frozen_content,'$.template.content.envelope_sender')) AS envelope_sender,json_unquote(json_extract(c.frozen_content,'$.sender.name')) AS profile_name,json_unquote(json_extract(c.frozen_content,'$.sender.content.from_address')) AS from_address,json_unquote(json_extract(c.frozen_content,'$.page.name')) AS page_name,(SELECT count(*) FROM results r WHERE r.campaign_id=c.id) AS total,p.campaign_id AS policy_id,p.redirect_url,p.learning_page_id,p.track_opens FROM campaigns c LEFT JOIN ruphish_campaign_policy p ON p.campaign_id=c.id WHERE c.id=? ").bind(id).fetch_optional(&mut *c).await.map_err(storage)?.ok_or(Error::NotFound("Campaign"))?;
+    let row=sqlx::query("SELECT c.created_date,c.user_id,c.edited_by,c.edited_at,c.id,c.name,c.status,c.launch_date,c.send_by_date,c.url,c.template_id,c.page_id,c.smtp_id,json_unquote(json_extract(c.frozen_content,'$.template.name')) AS template_name,json_unquote(json_extract(c.frozen_content,'$.template.content.subject')) AS subject,json_unquote(json_extract(c.frozen_content,'$.template.content.envelope_sender')) AS envelope_sender,json_unquote(json_extract(c.frozen_content,'$.sender.name')) AS profile_name,json_unquote(json_extract(c.frozen_content,'$.sender.content.from_address')) AS from_address,json_unquote(json_extract(c.frozen_content,'$.page.name')) AS page_name,(SELECT count(*) FROM results r WHERE r.campaign_id=c.id) AS total,p.campaign_id AS policy_id,p.redirect_url,p.learning_page_id,p.track_opens,p.reporting_mode FROM campaigns c LEFT JOIN ruphish_campaign_policy p ON p.campaign_id=c.id WHERE c.id=? ").bind(id).fetch_optional(&mut *c).await.map_err(storage)?.ok_or(Error::NotFound("Campaign"))?;
     let policy_id: Option<i64> = row.try_get("policy_id").map_err(storage)?;
     let domain: Option<(i64,bool,i64)> = sqlx::query_as("SELECT d.id,d.enabled,(SELECT eligible_until FROM ruphish_domain_policy WHERE id=d.id) FROM ruphish_campaign_domains cd JOIN ruphish_domains d ON d.id=cd.domain_id  WHERE cd.campaign_id=?").bind(id).fetch_optional(&mut *c).await.map_err(storage)?;
     let domain_id = domain.map(|d| d.0);
@@ -306,6 +262,7 @@ async fn header(c: &mut MySqlConnection, id: i64) -> Result<CampaignHeader, Erro
         domain_block,
         id,
         name: text(&row, "name")?,
+        reporting: crate::reporting::mode(row.try_get("reporting_mode").map_err(storage)?)?,
         status: CampaignStatus::from_stored(&text(&row, "status")?).ok_or(Error::Internal)?,
         launch: text(&row, "launch_date")?,
         send_by: text(&row, "send_by_date")?,
@@ -571,6 +528,7 @@ impl Repository for Campaigns {
             })
             .collect::<Result<_, Error>>()?;
         let limit = limit.clamp(1, 200);
+        let reference = crate::database::participants::delivery_reference(campaign.reporting);
         let mut rows = if let Some(order) = &sorting {
             let position = order.after.clone().unwrap_or_default();
             let tail = crate::campaigns::sort::tail(
@@ -582,7 +540,9 @@ impl Repository for Campaigns {
             let sql = crate::sql::placeholders(
                 format!(
                     "{} {tail}",
-                    r#"WITH data AS (SELECT d.*,r.r_id,r.email,1 AS kind,0 AS draft_id,d.result_id AS campaign_id_key,(SELECT count(*) FROM ruphish_delivery_attempt a WHERE a.result_id=d.result_id) AS attempt_count FROM ruphish_delivery d JOIN results r ON r.id=d.result_id WHERE d.campaign_id=?)"#
+                    format_args!(
+                        "WITH data AS (SELECT d.*,r.r_id,r.email,{reference} AS reference,1 AS kind,0 AS draft_id,d.result_id AS campaign_id_key,(SELECT count(*) FROM ruphish_delivery_attempt a WHERE a.result_id=d.result_id) AS attempt_count FROM ruphish_delivery d JOIN results r ON r.id=d.result_id WHERE d.campaign_id=?)"
+                    )
                 ),
                 false,
             );
@@ -600,7 +560,7 @@ impl Repository for Campaigns {
                 .await
                 .map_err(storage)?
         } else {
-            sqlx::query("SELECT d.*,r.r_id,r.email,(SELECT count(*) FROM ruphish_delivery_attempt a WHERE a.result_id=d.result_id) AS attempt_count FROM ruphish_delivery d JOIN results r ON r.id=d.result_id WHERE d.campaign_id=? AND d.result_id>? ORDER BY d.result_id LIMIT ?").bind(id).bind(after).bind(limit + 1).fetch_all(&mut *tx).await.map_err(storage)?
+            sqlx::query(sqlx::AssertSqlSafe(format!("SELECT d.*,r.r_id,r.email,{reference} AS reference,(SELECT count(*) FROM ruphish_delivery_attempt a WHERE a.result_id=d.result_id) AS attempt_count FROM ruphish_delivery d JOIN results r ON r.id=d.result_id WHERE d.campaign_id=? AND d.result_id>? ORDER BY d.result_id LIMIT ?"))).bind(id).bind(after).bind(limit + 1).fetch_all(&mut *tx).await.map_err(storage)?
         };
         let next_cursor = if let Some(order) = &sorting {
             if rows.len() > limit as usize {
@@ -632,6 +592,15 @@ impl Repository for Campaigns {
             items.push(DeliveryItem {
                 attempt_count: row.try_get("attempt_count").map_err(storage)?,
                 id: result_id,
+                // A stored reference that is not canonical is corrupt state, never presented.
+                participant: row
+                    .try_get::<Option<String>, _>("reference")
+                    .map_err(storage)?
+                    .map(|value| {
+                        ruphish_domain::reporting::ParticipantReference::parse(&value)
+                            .ok_or(Error::Internal)
+                    })
+                    .transpose()?,
                 rid: text(&row, "r_id")?,
                 email: text(&row, "email")?,
                 state: DeliveryState::from_stored(&text(&row, "state")?).ok_or(Error::Internal)?,
@@ -642,49 +611,24 @@ impl Repository for Campaigns {
                 attempts,
             });
         }
-        let mut activity = Vec::new();
-        for e in
-            sqlx::query("SELECT * FROM event_history WHERE campaign_id=? ORDER BY id DESC LIMIT 50")
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(storage)?
-        {
-            activity.push(Event {
-                client: crate::participant_privacy::client(
-                    e.try_get::<Option<String>, _>("client")
-                        .map_err(storage)?
-                        .as_deref(),
-                )?,
-                record: None,
-                recipient_id: e.try_get("recipient_id").map_err(storage)?,
-                id: e.try_get("id").map_err(storage)?,
-                email: text(&e, "email")?,
-                time: text(&e, "time")?,
-                message: text(&e, "message")?,
-                details: crate::participant_privacy::details(&text(&e, "details")?),
-            });
-        }
         tx.commit()
             .await
             .map_err(|e| Error::Storage(crate::database::mysql::commit_error(e)))?;
         Ok(DeliveryView {
             next_cursor,
             next_after: items.last().map(|r| r.id).filter(|_| has_more),
-            activity,
             campaign,
             counts,
             items,
         })
     }
-    async fn recipient_history(
+    async fn delivery_attempts(
         &self,
         caller: Identity,
         campaign: i64,
         result: i64,
-        before_attempt: Option<i64>,
-        before_event: Option<i64>,
-    ) -> Result<RecipientHistory, Error> {
+        before: Option<i64>,
+    ) -> Result<AttemptHistory, Error> {
         let mut tx = crate::database::mysql::locks::snapshot(&self.pool)
             .await
             .map_err(storage)?;
@@ -692,54 +636,24 @@ impl Repository for Campaigns {
         let email: String = sqlx::query_scalar("SELECT r.email FROM results r JOIN campaigns c ON c.id=r.campaign_id WHERE c.id=? AND r.id=?")
             .bind(campaign).bind(result).fetch_optional(&mut *tx).await.map_err(storage)?.ok_or(Error::NotFound("Recipient"))?;
         let mut rows = sqlx::query("SELECT * FROM ruphish_delivery_attempt WHERE result_id=? AND (? IS NULL OR generation<?) ORDER BY generation DESC LIMIT 101")
-            .bind(result).bind(before_attempt).bind(before_attempt).fetch_all(&mut *tx).await.map_err(storage)?;
+            .bind(result).bind(before).bind(before).fetch_all(&mut *tx).await.map_err(storage)?;
         let more_attempts = rows.len() > 100;
         rows.truncate(100);
         let mut attempts = Vec::new();
         for a in rows {
             attempts.push(decode_attempt(a)?);
         }
-        let mut rows = sqlx::query("SELECT * FROM event_history WHERE campaign_id=? AND recipient_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 101")
-            .bind(campaign).bind(result).bind(before_event).bind(before_event).fetch_all(&mut *tx).await.map_err(storage)?;
-        let more_events = rows.len() > 100;
-        rows.truncate(100);
-        let mut events = Vec::new();
-        for e in rows {
-            let record = crate::database::mysql::event_edit::load(
-                &mut tx,
-                campaign,
-                result,
-                e.try_get("id").map_err(storage)?,
-            )
-            .await?;
-            events.push(Event {
-                client: crate::participant_privacy::client(
-                    e.try_get::<Option<String>, _>("client")
-                        .map_err(storage)?
-                        .as_deref(),
-                )?,
-                record: Some(record.clone()),
-                recipient_id: e.try_get("recipient_id").map_err(storage)?,
-                id: e.try_get("id").map_err(storage)?,
-                email: text(&e, "email")?,
-                time: record.current.time.clone(),
-                message: record.current.kind.label().to_owned(),
-                details: crate::participant_privacy::details(&text(&e, "details")?),
-            });
-        }
         tx.commit()
             .await
             .map_err(|e| Error::Storage(crate::database::mysql::commit_error(e)))?;
-        Ok(RecipientHistory {
+        Ok(AttemptHistory {
             result_id: result,
             email,
             next_attempt: attempts
                 .last()
                 .map(|a| a.generation)
                 .filter(|_| more_attempts),
-            next_event: events.last().map(|e| e.id).filter(|_| more_events),
             attempts,
-            events,
         })
     }
     async fn resolve(

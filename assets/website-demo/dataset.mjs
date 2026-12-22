@@ -214,6 +214,7 @@ export function dataset(now) {
       id,
       name: c.name,
       created_at: iso(created),
+      reporting_mode: 'identified',
       status,
       launch_date: iso(launch),
       send_by_date: iso(sendBy),

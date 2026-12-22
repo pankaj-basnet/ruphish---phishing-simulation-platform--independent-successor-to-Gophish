@@ -137,10 +137,10 @@ async fn recipient_exports_preserve_audience_fields_and_derive_dates_across_page
         .analysis(caller(), campaign, selected())
         .await
         .unwrap();
-    assert_eq!(page.recipients.len(), 1);
-    assert_eq!(page.recipients[0].id, 9002);
+    assert_eq!(page.rows.identified().unwrap().0.len(), 1);
+    assert_eq!(page.rows.identified().unwrap().0[0].subject.id, 9002);
     assert_eq!(
-        page.recipients[0].delivery,
+        page.rows.identified().unwrap().0[0].delivery,
         ruphish_domain::campaign::DeliveryState::Cancelled,
         "unsent imported work without a queue record is cancelled, not an uncertain outcome"
     );
@@ -262,7 +262,7 @@ async fn recipient_exports_preserve_audience_fields_and_derive_dates_across_page
         .unwrap();
     assert_eq!(ordinary.recipient_total, 3);
     assert_eq!(
-        ordinary.recipients.len(),
+        ordinary.rows.identified().unwrap().0.len(),
         1,
         "ordinary pagination is independent of export admission"
     );
@@ -320,12 +320,15 @@ async fn observations_filters_and_exports_preserve_evidence_without_credentials_
     );
     assert_eq!(result.progression, [0, 1, 1, 1, 1]);
     assert_eq!(result.totals, [0, 0, 1, 1, 2]);
-    assert_eq!(result.events.len(), 4);
+    assert_eq!(result.rows.identified().unwrap().1.len(), 4);
     assert!(
         result
-            .events
+            .rows
+            .identified()
+            .unwrap()
+            .1
             .iter()
-            .all(|event| event.recipient_id == Some(id))
+            .all(|event| event.subject.recipient_id == Some(id))
     );
     let mut page = filter();
     page.limit = 2;
@@ -336,10 +339,13 @@ async fn observations_filters_and_exports_preserve_evidence_without_credentials_
     page.offset = 2;
     let second = reports.analysis(caller(), campaign, page).await.unwrap();
     assert!(
-        first
-            .events
+        first.rows.identified().unwrap().1.iter().all(|a| second
+            .rows
+            .identified()
+            .unwrap()
+            .1
             .iter()
-            .all(|a| second.events.iter().all(|b| a.id != b.id)),
+            .all(|b| a.id != b.id)),
         "same-time events must paginate deterministically"
     );
     let mut selected = filter();

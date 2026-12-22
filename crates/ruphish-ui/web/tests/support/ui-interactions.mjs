@@ -786,7 +786,7 @@ globalThis.fetch = async (request, options) => {
       release = resolve;
     });
   }
-  if (holdHistory && url.pathname === '/api/campaigns/2/recipients/20003/history') {
+  if (holdHistory && url.pathname === '/api/campaigns/2/delivery/20003/attempts') {
     holdHistory = false;
     return new Promise((resolve) => {
       releaseHistory = () =>

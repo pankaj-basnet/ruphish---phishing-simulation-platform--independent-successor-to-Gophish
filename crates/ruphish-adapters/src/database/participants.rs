@@ -2,10 +2,12 @@
 //!
 //! Reporting refers to participants by campaign-scoped references. The statements here are
 //! the only ones that write, resolve or remove the association between a participant and the
-//! audience row it was allocated for; readers of event identity use the `event_history` view.
+//! audience row it was allocated for. Identified reads of event identity use the `event_history`
+//! view; pseudonymous reads use participants and `events`, and follow the association only to the
+//! delivery state.
 //! Every provider runs the one `repository!` implementation with its own connection type.
 use ruphish_application::resources::Error;
-use ruphish_domain::reporting::{ParticipantReference, RecipientId};
+use ruphish_domain::reporting::{Mode, ParticipantReference, RecipientId};
 use std::collections::HashSet;
 
 /// New participant identity, inserted in allocation order.
@@ -15,6 +17,16 @@ pub(crate) const PARTICIPANT: &str =
 pub(crate) const RECIPIENT: &str = "INSERT INTO ruphish_participant_recipients(participant_id,result_id) SELECT id,? FROM ruphish_participants WHERE campaign_id=? AND reference=?";
 /// The participant of an audience row within one campaign, binding the result then the campaign.
 pub(crate) const RESOLVE: &str = "SELECT l.participant_id FROM ruphish_participant_recipients l JOIN ruphish_participants p ON p.id=l.participant_id WHERE l.result_id=? AND p.campaign_id=?";
+/// The reference of a delivery row's recipient, for a query aliasing `ruphish_delivery` as `d`.
+/// Delivery is addressed, so only an identified campaign's rows may name their participant.
+pub(crate) const fn delivery_reference(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Identified => {
+            "(SELECT p.reference FROM ruphish_participant_recipients l JOIN ruphish_participants p ON p.id=l.participant_id WHERE l.result_id=d.result_id)"
+        }
+        Mode::Pseudonymous => "NULL",
+    }
+}
 /// Whether a participant already recorded a request, binding the participant then the request.
 pub(crate) const RECEIPT_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ruphish_participant_receipts WHERE participant_id=? AND request_id=?)";
 /// A participant's recorded request, binding the participant, the request and its event.

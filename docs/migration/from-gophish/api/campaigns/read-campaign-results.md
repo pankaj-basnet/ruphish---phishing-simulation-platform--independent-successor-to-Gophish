@@ -22,6 +22,7 @@ Use a Bearer API key. The [common changes](../common-contract-changes.md) explai
 | Attribute / behavior | Gophish 0.12.1 | Ruphish / client change |
 | --- | --- | --- |
 | `results` | Array of full recipient objects. | Replaced by paged `recipients`; each has numeric `id`, `email`, `name`, `delivery`, and `counts`. Report counts come only from recorded report events. |
+| `reporting_mode` | Absent. | `identified` or `pseudonymous`. Migrated campaigns are `identified`; a [pseudonymous campaign](../../../../api/results-and-exports.md#reporting-mode) returns `participants` instead of `recipients`. |
 | Recipient identity | `results[].id` is the public string token. | `recipients[].id` and `events[].recipient_id` are numeric database row IDs. Do not cast the old token. |
 | `timeline` | Array with `campaign_id`, `email`, `time`, `message`, string `details`. | Replaced by paged `events` with numeric IDs, RFC 3339 `time`, tagged `kind`, `source`, `edited`, nullable presence flags, and nullable `client`. |
 | Event kind | Human-readable `message`. | `{"type":"known","value":"link_clicked"}` or a historical tagged value. Do not compare translated labels. |
@@ -87,6 +88,7 @@ curl --request GET "$RUPHISH_URL/api/campaigns/1/results?source=public&offset=0&
 ```json
 {
   "track_opens": true,
+  "reporting_mode": "identified",
   "first_observed": {
     "accepted": null,
     "opened": null,

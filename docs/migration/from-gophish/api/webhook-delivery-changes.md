@@ -14,6 +14,7 @@ Update receivers as well as the webhook configuration client. The request remain
 | `campaign_id`, `email`, `time`, `message` | Integer campaign ID, recipient string, RFC 3339 timestamp string, and event label string. | Same outer names/types for ordinary event delivery. |
 | `details` | String-encoded details could include captured values and raw browser/network information. | Sanitized string-encoded details, or empty string. No participant-entered values. It remains a string, not an outer JSON object. |
 | `client` | Absent. | Object with coarse `browser`, `os`, `device` categories, or null when not available. |
+| `reporting_mode` | Absent. | `identified` or `pseudonymous`. Check it before reading `email`: events of a [pseudonymous campaign](../../../api/webhooks.md#pseudonymous-campaigns) carry `participant` instead and no `client`. |
 | Event identity | No stable delivery ID header in the pinned sender. | `X-Ruphish-Event-ID`; deduplicate by source installation plus this ID. |
 | Signature | `X-Gophish-Signature: sha256=<hex>` over the exact request body. | Same header and HMAC-SHA256 construction. Verify the raw bytes before decoding. |
 | Receiver response | Pinned sender treated HTTP statuses below 400 as success and did not follow redirects. | Acknowledge with 2xx; redirects are not followed or accepted as successful delivery. Response body is discarded. |
@@ -40,6 +41,7 @@ POST to the receiver with `Content-Type: application/json`, the signature header
 
 ```json
 {
+  "reporting_mode": "identified",
   "campaign_id": 1,
   "email": "ada@example.com",
   "time": "2026-11-03T12:00:00Z",

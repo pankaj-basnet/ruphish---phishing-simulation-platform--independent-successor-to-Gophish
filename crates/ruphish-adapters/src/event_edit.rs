@@ -1,4 +1,7 @@
-//! One transaction algorithm shared by the three SQL providers.
+//! One participant-event algorithm shared by the three SQL providers.
+//!
+//! Reads and writes address events by campaign and participant. They never touch the recipient
+//! association, so both reporting modes share them.
 use ruphish_domain::events::edit::Fact;
 use ruphish_domain::events::edit::Presence;
 
@@ -24,7 +27,12 @@ pub(crate) fn metadata(fact: &Fact) -> ruphish_domain::events::Metadata {
 }
 macro_rules! repository {
     ($connection:ty, $postgres:expr) => {
-        use ruphish_application::{auth::Identity, event_edit::*, resources::Error};
+        use ruphish_application::{
+            auth::Identity,
+            event_edit::*,
+            reporting::{CampaignId, Mode, Participant, ParticipantId, ParticipantReference},
+            resources::Error,
+        };
         use ruphish_domain::events::RecordedKind;
         use sqlx::Row;
         macro_rules! query {
@@ -32,32 +40,27 @@ macro_rules! repository {
                 sqlx::query(sqlx::AssertSqlSafe(crate::sql::placeholders($sql, $postgres)))
             };
         }
+        /// Reads of the campaign's history return at most this many events.
+        const PAGE: usize = 100;
+
+        /// One participant's authorized campaign context.
+        struct Scope {
+            start: Option<ruphish_application::datetime::Timestamp>,
+            end: Option<ruphish_application::datetime::Timestamp>,
+            participant: Participant,
+            mode: Mode,
+        }
         async fn authorize(
             c: &mut $connection,
             caller: Identity,
             campaign: i64,
-            recipient: i64,
+            reference: &ParticipantReference,
             write: bool,
-        ) -> Result<
-            (
-                Option<ruphish_application::datetime::Timestamp>,
-                Option<ruphish_application::datetime::Timestamp>,
-                ruphish_application::reporting::Participant,
-            ),
-            Error,
-        > {
+        ) -> Result<Scope, Error> {
             super::resources::authorize(c, caller, write).await?;
-            let row = query!("SELECT c.launch_date,c.created_date,c.completed_date FROM campaigns c JOIN results r ON r.campaign_id=c.id WHERE c.id=? AND r.id=?")
-                        .bind(campaign).bind(recipient).fetch_optional(&mut *c).await.map_err(storage)?.ok_or(Error::NotFound("Recipient"))?;
-            // Every write of this operation addresses the recipient through this participant.
-            let participant = super::participants::resolve(
-                c,
-                ruphish_domain::reporting::CampaignId::new(campaign),
-                ruphish_domain::reporting::RecipientId::new(recipient),
-            )
-                .await
-                .map_err(storage)?
-                .ok_or(Error::NotFound("Recipient"))?;
+            let row = query!("SELECT c.launch_date,c.created_date,c.completed_date,p.id AS participant_id,(SELECT reporting_mode FROM ruphish_campaign_policy WHERE campaign_id=c.id) AS reporting_mode FROM campaigns c JOIN ruphish_participants p ON p.campaign_id=c.id WHERE c.id=? AND p.reference=?")
+                .bind(campaign).bind(reference.as_str()).fetch_optional(&mut *c).await.map_err(storage)?
+                .ok_or(Error::NotFound("Participant"))?;
             let parse = |column| -> Option<ruphish_application::datetime::Timestamp> {
                 row.try_get::<Option<String>, _>(column)
                     .ok()
@@ -65,56 +68,101 @@ macro_rules! repository {
                     .and_then(|v| ruphish_application::datetime::parse_stored(&v).ok())
                     .filter(|v| *v != ruphish_application::datetime::ZERO_TIMESTAMP)
             };
-            Ok((
-                parse("launch_date").or_else(|| parse("created_date")),
-                parse("completed_date"),
-                participant,
-            ))
-        }
-        pub(super) async fn load(
-            c: &mut $connection,
-            campaign: i64,
-            recipient: i64,
-            id: i64,
-        ) -> Result<Record, Error> {
-            let row = query!(
-                "SELECT * FROM event_history WHERE campaign_id=? AND recipient_id=? AND id=?"
-            )
-            .bind(campaign)
-            .bind(recipient)
-            .bind(id)
-            .fetch_optional(c)
-            .await
-            .map_err(storage)?
-            .ok_or(Error::NotFound("Event"))?;
-            let text = |column| -> Result<String, Error> {
-                Ok(row
-                    .try_get::<Option<String>, _>(column)
-                    .map_err(storage)?
-                    .unwrap_or_default())
-            };
-            Ok(Record {
-                client: crate::participant_privacy::client(row.try_get::<Option<String>, _>("client").map_err(storage)?.as_deref())?,
-                id,
-                source: text("source")?,
-                revision: row.try_get("revision").map_err(storage)?,
-                edited: row.try_get::<bool, _>("edited").map_err(storage)?,
-                current: crate::event_edit::fact(text("time")?, text("message")?, &text("details")?),
+            Ok(Scope {
+                start: parse("launch_date").or_else(|| parse("created_date")),
+                end: parse("completed_date"),
+                participant: Participant::resolved(
+                    CampaignId::new(campaign),
+                    ParticipantId::new(row.try_get("participant_id").map_err(storage)?),
+                ),
+                mode: crate::reporting::mode(row.try_get("reporting_mode").map_err(storage)?)?,
             })
+        }
+        /// The participant's events with IDs below `before`, newest first.
+        async fn rows(
+            c: &mut $connection,
+            scope: &Scope,
+            before: i64,
+            limit: usize,
+        ) -> Result<Vec<Recorded>, Error> {
+            let rows = query!(format!(
+                "SELECT e.id,e.time,{} AS message,e.metadata AS details,e.source,e.revision,e.edited,e.client FROM events e WHERE e.campaign_id=? AND e.participant_id=? AND e.id<? ORDER BY e.id DESC LIMIT {limit}",
+                crate::reporting::event_message()
+            ))
+            .bind(scope.participant.campaign().get())
+            .bind(scope.participant.id().get())
+            .bind(before)
+            .fetch_all(c)
+            .await
+            .map_err(storage)?;
+            rows.iter()
+                .map(|row| {
+                    let text = |column| -> Result<String, Error> {
+                        Ok(row
+                            .try_get::<Option<String>, _>(column)
+                            .map_err(storage)?
+                            .unwrap_or_default())
+                    };
+                    let details = text("details")?;
+                    Ok(Recorded {
+                        record: Record {
+                            // Pseudonymous reporting excludes client metadata.
+                            client: match scope.mode {
+                                Mode::Identified => crate::participant_privacy::client(
+                                    row.try_get::<Option<String>, _>("client")
+                                        .map_err(storage)?
+                                        .as_deref(),
+                                )?,
+                                Mode::Pseudonymous => None,
+                            },
+                            id: row.try_get("id").map_err(storage)?,
+                            source: text("source")?,
+                            revision: row.try_get("revision").map_err(storage)?,
+                            edited: row.try_get::<bool, _>("edited").map_err(storage)?,
+                            current: crate::event_edit::fact(text("time")?, text("message")?, &details),
+                        },
+                        details: crate::participant_privacy::details(&details),
+                    })
+                })
+                .collect()
+        }
+        async fn load(c: &mut $connection, scope: &Scope, id: i64) -> Result<Record, Error> {
+            let before = id.checked_add(1).ok_or(Error::NotFound("Event"))?;
+            rows(c, scope, before, 1)
+                .await?
+                .pop()
+                .map(|event| event.record)
+                .filter(|record| record.id == id)
+                .ok_or(Error::NotFound("Event"))
         }
         #[async_trait::async_trait]
         impl Repository for super::campaigns::Campaigns {
+            async fn participant_events(
+                &self, caller: Identity, campaign: i64, participant: &ParticipantReference, before: Option<i64>,
+            ) -> Result<History, Error> {
+                let mut tx = snapshot(&self.pool).await?;
+                let scope = authorize(&mut tx, caller, campaign, participant, false).await?;
+                let mut events = rows(&mut tx, &scope, before.unwrap_or(i64::MAX), PAGE + 1).await?;
+                commit(tx).await?;
+                let more = events.len() > PAGE;
+                events.truncate(PAGE);
+                Ok(History {
+                    next_event: events.last().map(|e| e.record.id).filter(|_| more),
+                    events,
+                })
+            }
             async fn change_event(
-                &self, caller: Identity, campaign: i64, recipient: i64, change: Change, now: i64,
+                &self, caller: Identity, campaign: i64, participant: &ParticipantReference, change: Change, now: i64,
             ) -> Result<Outcome, Error> {
                 let mut tx = begin(&self.pool).await?;
-                let (start, end, participant) = authorize(&mut tx, caller, campaign, recipient, true).await?;
-                let value = validate(&change, start, end, now).map_err(|e| Error::Invalid(e.into()))?;
+                let scope = authorize(&mut tx, caller, campaign, participant, true).await?;
+                let participant = scope.participant;
+                let value = validate(&change, scope.start, scope.end, now).map_err(|e| Error::Invalid(e.into()))?;
                 if change.action == Action::Add {
                     let fact = value.ok_or(Error::Internal)?;
                     if let Some(id) = query!("SELECT id FROM events WHERE campaign_id=? AND participant_id=? AND create_key=?")
                         .bind(campaign).bind(participant.id().get()).bind(&change.request_id).fetch_optional(&mut *tx).await.map_err(storage)? {
-                        let record = load(&mut tx, campaign, recipient, id.try_get("id").map_err(storage)?).await?;
+                        let record = load(&mut tx, &scope, id.try_get("id").map_err(storage)?).await?;
                         if record.revision != 0 || !record.current.same_values(&fact) { return Err(Error::Changed); }
                         return Ok(Outcome { id: record.id, event: Some(record) });
                     }
@@ -133,7 +181,7 @@ macro_rules! repository {
                     return Ok(Outcome { id, event: Some(record) });
                 }
                 let id = change.event_id.ok_or(Error::Internal)?;
-                let mut record = load(&mut tx, campaign, recipient, id).await?;
+                let mut record = load(&mut tx, &scope, id).await?;
                 if !record.editable() { return Err(Error::Invalid("This event is read-only".into())); }
                 if record.revision != change.revision {
                     // An acknowledgement may have been lost; matching the requested next

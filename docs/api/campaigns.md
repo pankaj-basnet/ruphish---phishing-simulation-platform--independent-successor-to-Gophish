@@ -333,6 +333,7 @@ Example response:
     "username": "training@example.com",
     "has_password": true
   },
+  "reporting_mode": "identified",
   "results": [
     {
       "id": "AbCd1234",
@@ -396,9 +397,17 @@ Example response:
 | `template` | `Resource<Template>` | Frozen template; unavailable imported resources have explicit empty records. |
 | `page` | `Resource<Page>` | Frozen landing page. |
 | `smtp` | `Resource<Profile>` | Frozen sender identity with current transport settings, never the stored password. |
+| `reporting_mode` | `string` | `identified` or `pseudonymous`; selects the audience fields below. See [reporting mode](results-and-exports.md#reporting-mode). |
 | `results` | `Recipient[], optional` | Audience snapshots; an empty audience is omitted in this projection. |
 | `timeline` | `Event[], optional` | Committed history; omitted when empty and in creation acknowledgements. |
 | `groups` | `Resource<Group> or null[], optional` | Source groups supplied only in creation acknowledgements. |
+
+A pseudonymous campaign has `participants` in place of `results`, and never has `groups`:
+
+| Attribute | Type | Contract |
+| --- | --- | --- |
+| `participants` | `Participant[]` | Audience in participant-number order. Each entry has a [`participant`](results-and-exports.md#reporting-mode) and the same `status`, `reported`, `send_date`, and `modified_date` as a recipient. |
+| `timeline` | `ParticipantEvent[], optional` | The same history with `participant` (null for campaign-wide events) in place of `email`, and without `client`. |
 
 The response also includes [attribution](conventions.md#attribution). `template`, `page`, and `smtp` use their resource response shapes. Empty `results` and `timeline` are omitted. Direct creation includes `groups` and omits `timeline`; ordinary reads omit `groups`. Authored content and audience are captured for the execution; sending credentials and domain eligibility remain operational dependencies.
 
@@ -536,6 +545,7 @@ Example response:
       "username": "training@example.com",
       "has_password": true
     },
+    "reporting_mode": "identified",
     "results": [
       {
         "id": "AbCd1234",
@@ -667,6 +677,7 @@ Example response:
     "username": "training@example.com",
     "has_password": true
   },
+  "reporting_mode": "identified",
   "results": [
     {
       "id": "AbCd1234",
@@ -722,6 +733,7 @@ Example response:
   "edited_at": "2026-11-03T12:00:00Z",
   "id": 1,
   "name": "Training campaign",
+  "reporting_mode": "identified",
   "status": "Queued",
   "launch_date": "2030-01-01T00:00:00Z",
   "send_by_date": null,
@@ -757,6 +769,7 @@ Example response:
 | --- | --- | --- |
 | `id` | `integer` | Execution identity. |
 | `name` | `string` | Display name. |
+| `reporting_mode` | `string` | `identified` or `pseudonymous`. |
 | `status` | `CampaignStatus` | Lifecycle state. |
 | `launch_date` | `string or null` | Preserved timestamp. |
 | `send_by_date` | `string or null` | Distribution end; null when absent. |
@@ -805,6 +818,7 @@ Example response:
       "edited_at": "2026-11-03T12:00:00Z",
       "id": 1,
       "name": "Training campaign",
+      "reporting_mode": "identified",
       "status": "Queued",
       "launch_date": "2030-01-01T00:00:00Z",
       "send_by_date": null,
@@ -923,6 +937,7 @@ Example response:
       "launch_date": "2030-01-01T00:00:00Z",
       "send_by_date": null,
       "completed_date": null,
+      "reporting_mode": "identified",
       "stats": {
         "total": 1,
         "sent": 0,
@@ -972,6 +987,7 @@ Example response:
   "launch_date": "2030-01-01T00:00:00Z",
   "send_by_date": null,
   "completed_date": null,
+  "reporting_mode": "identified",
   "stats": {
     "total": 1,
     "sent": 0,

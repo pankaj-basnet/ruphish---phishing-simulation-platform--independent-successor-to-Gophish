@@ -236,6 +236,7 @@ export function analysis(campaign, query, now, paginate = true) {
   const offset = Math.max(0, Number(query.get('offset') ?? 0));
   const limit = Math.max(1, Math.min(200, Number(query.get('limit') ?? 50)));
   return {
+    reporting_mode: 'identified',
     first_observed: namedCounts(
       kinds.map((kind) => {
         const times = events.filter((e) => e.kind === kind).map((e) => Date.parse(e.time) / 1000);
@@ -327,6 +328,11 @@ function summaries(data, family) {
   return { total: rows.length, [family === 'groups' ? 'groups' : 'items']: rows };
 }
 
+/** The demo's identified participants; a stable synthetic reference per recipient. */
+function participantReference(recipient) {
+  return recipient.id.toString(16).padStart(32, '0');
+}
+
 function delivery(campaign, query, owner) {
   const after = Number(query.get('after') ?? 0);
   const requestedLimit = Number(query.get('limit') ?? 50);
@@ -367,6 +373,7 @@ function delivery(campaign, query, owner) {
     counts,
     items: page.map((r) => ({
       id: r.id,
+      participant: participantReference(r),
       rid: r.rid,
       email: r.email,
       attempt_count: r.attempts.length,
@@ -387,21 +394,6 @@ function delivery(campaign, query, owner) {
     next_cursor: nextCursor,
     policy: campaign.header.policy,
     mailer_enabled: false,
-    activity: campaign.results
-      .flatMap((r) => r.events)
-      .sort(byTime)
-      .slice(-25)
-      .reverse()
-      .map((e) => ({
-        id: e.id,
-        time: e.time,
-        email: e.email,
-        message: e.kind,
-        client: e.client ?? null,
-        details: JSON.stringify(
-          e.password_present === null ? {} : { password_present: e.password_present },
-        ),
-      })),
   };
 }
 
@@ -1078,11 +1070,27 @@ export function createDemoApi({
           policy,
         });
       }
-      const eventRoute = operation.match(/^recipients\/(\d+)\/events$/);
+      const eventRoute = operation.match(/^participants\/([^/]+)\/events$/);
       if (eventRoute) {
-        const r = c.results.find((r) => r.id === Number(eventRoute[1]));
-        if (!r || method !== 'POST') {
+        const r = c.results.find((r) => participantReference(r) === eventRoute[1]);
+        if (!r || !['GET', 'POST'].includes(method)) {
           return failure(404);
+        }
+        if (method === 'GET') {
+          return json({
+            participant: eventRoute[1],
+            events: r.events.map((e) => ({
+              record: eventRecord(e),
+              id: e.id,
+              time: e.time,
+              at: Date.parse(e.time) / 1000,
+              message: e.kind,
+              details: JSON.stringify(
+                e.password_present === null ? {} : { password_present: e.password_present },
+              ),
+            })),
+            next_event: null,
+          });
         }
         if (
           !/^[a-zA-Z0-9-]{16,64}$/.test(body.request_id ?? '') ||
@@ -1182,7 +1190,7 @@ export function createDemoApi({
         }
         return result(e);
       }
-      const history = operation.match(/^recipients\/(\d+)\/history$/);
+      const history = operation.match(/^delivery\/(\d+)\/attempts$/);
       if (method === 'GET' && history) {
         const r = c.results.find((r) => r.id === Number(history[1]));
         if (!r) {
@@ -1192,18 +1200,7 @@ export function createDemoApi({
           result_id: r.id,
           email: r.email,
           attempts: r.attempts,
-          events: r.events.map((e) => ({
-            record: eventRecord(e),
-            id: e.id,
-            time: e.time,
-            at: Date.parse(e.time) / 1000,
-            message: e.kind,
-            details: JSON.stringify(
-              e.password_present === null ? {} : { password_present: e.password_present },
-            ),
-          })),
           next_attempt: null,
-          next_event: null,
         });
       }
       if (

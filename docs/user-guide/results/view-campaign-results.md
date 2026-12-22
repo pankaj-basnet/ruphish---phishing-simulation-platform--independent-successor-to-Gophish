@@ -51,6 +51,12 @@ Submission indicators distinguish **Entered**, **No entry detected**, and **Not 
 
 Message context helps identify the related content. Do not treat the currently displayed subject or sender as an archived copy of the exact email that was sent.
 
+## Pseudonymous campaigns
+
+Ruphish is preparing campaigns whose results show participants under a pseudonym, such as `participant-1`, instead of a name and address. Counts, charts, delivery states, events, and times stay the same. Client categories are left out, and nobody can reveal the person behind a pseudonym in the results, including administrators.
+
+You cannot create such a campaign yet, and this page cannot display one; the [results API](../../api/results-and-exports.md#reporting-mode) describes the format. All current campaigns show names and addresses.
+
 ## Refresh and continue
 
 Ongoing campaigns refresh while the page is visible. Completed campaigns can be refreshed manually.

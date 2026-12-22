@@ -12,14 +12,33 @@ use serde_json::Value;
 
 use std::sync::Arc;
 
+/// A results snapshot this interface can present: an identified campaign's recipients and
+/// events. Pseudonymous results are refused at the read boundary, so no page can render or keep
+/// them by accident.
+#[derive(Clone, Debug)]
+pub(crate) struct IdentifiedResults {
+    /// Metrics and chart series.
+    pub summary: reads::ResultSummary,
+    /// Recipient page.
+    pub recipients: Vec<reads::ResultRecipient>,
+    /// Event page.
+    pub events: Vec<reads::ResultEvent>,
+}
+impl std::ops::Deref for IdentifiedResults {
+    type Target = reads::ResultSummary;
+    fn deref(&self) -> &Self::Target {
+        &self.summary
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CampaignQueries {
     overview: OverviewQueries,
     pub context: Query<String, reads::Header>,
     pub directory: Query<(String, String, String, String), reads::Directory>,
     pub delivery: Query<(String, String, String, String), Arc<reads::Delivery>>,
-    pub results: Query<(i64, String), Arc<reads::Results>>,
-    pub recipient_results: Query<(i64, i64, usize), reads::Results>,
+    pub results: Query<(i64, String), Arc<IdentifiedResults>>,
+    pub recipient_results: Query<(i64, i64, usize), IdentifiedResults>,
     pub draft: Query<String, Value>,
 }
 
@@ -212,7 +231,7 @@ impl CampaignQueries {
         api: Api,
         id: i64,
         filter: &Filter,
-    ) -> Result<Arc<reads::Results>, ApiError> {
+    ) -> Result<Arc<IdentifiedResults>, ApiError> {
         let snapshot = self.results.fetch(Self::results_key(id, filter)).await;
         if let Some(error) = snapshot.error {
             return Err(error);
@@ -224,14 +243,25 @@ impl CampaignQueries {
         api: Api,
         id: i64,
         query: &str,
-    ) -> Result<reads::Results, ApiError> {
+    ) -> Result<IdentifiedResults, ApiError> {
         let value: reads::Results = api
             .read(&format!("/api/campaigns/{id}/results?{query}"))
             .await?;
-        if value.id != id {
+        if value.summary.id != id {
             return Err(api.invalid_read_err());
         }
-        Ok(value)
+        match value.rows {
+            reads::ResultRows::Identified { recipients, events } => Ok(IdentifiedResults {
+                summary: value.summary,
+                recipients,
+                events,
+            }),
+            reads::ResultRows::Pseudonymous { .. } => Err(ApiError::http(
+                409,
+                "PSEUDONYMOUS_RESULTS_UNAVAILABLE".into(),
+                leptos_i18n::t_string!(api.i18n, ui.pseudonymous_results_unavailable).into(),
+            )),
+        }
     }
 
     pub async fn read_draft(api: Api, id: &str) -> Result<Value, ApiError> {

@@ -73,13 +73,11 @@ pub struct DeliveryPage {
     pub cursor: String,
 }
 
-/// Recipient-history query.
+/// Continuation of a delivery-attempt or participant-event history.
 #[derive(Serialize, Deserialize)]
 pub struct HistoryPage {
-    /// Exclusive attempt-history cursor.
-    pub before_attempt: Option<i64>,
-    /// Exclusive event-history cursor.
-    pub before_event: Option<i64>,
+    /// Exclusive cursor from the previous page.
+    pub before: Option<i64>,
 }
 
 /// Resolve an uncertain delivery attempt.

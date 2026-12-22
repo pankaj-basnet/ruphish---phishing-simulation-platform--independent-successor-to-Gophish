@@ -99,7 +99,7 @@ pub(super) async fn exercise(
             .parse(&mail.bytes)
             .unwrap();
         assert!(parsed.body_html(0).unwrap().contains(origin));
-        let rid = &campaign.results[0].rid;
+        let rid = &campaign.results()[0].rid;
         let public = db.interactions();
         assert!(domains.serves(origin).await.unwrap());
         let wrong_scheme = if origin.starts_with("https:") {
@@ -126,9 +126,9 @@ pub(super) async fn exercise(
                 .get(actor, campaign.id)
                 .await
                 .unwrap()
-                .events
+                .events()
                 .len(),
-            campaign.events.len()
+            campaign.events().len()
         );
         public
             .interact(origin, rid, interactions::Action::Open, now)

@@ -219,6 +219,7 @@ pub fn query(filter: &Filter, export: bool) -> String {
     }
     for (key, value) in [
         ("recipients", &filter.recipients),
+        ("participants", &filter.participants),
         ("event", &filter.event),
         ("search", &filter.search),
         ("source", &filter.source),
@@ -227,10 +228,16 @@ pub fn query(filter: &Filter, export: bool) -> String {
             pairs.push((key, value.clone()));
         }
     }
-    let sort = serde_json::to_value(filter.sort).unwrap_or_default();
-    let order = serde_json::to_value(filter.order).unwrap_or_default();
-    if filter.sort != Default::default() || filter.order != Default::default() {
-        pairs.push(("sort", sort.as_str().unwrap_or("email").to_owned()));
+    if let Some(participant) = &filter.participant {
+        pairs.push(("participant", participant.clone()));
+    }
+    // An absent column orders by the campaign's identity column, which only the server knows.
+    if let Some(sort) = filter.sort {
+        let sort = serde_json::to_value(sort).unwrap_or_default();
+        pairs.push(("sort", sort.as_str().unwrap_or_default().to_owned()));
+    }
+    if filter.order != Default::default() || filter.sort.is_some() {
+        let order = serde_json::to_value(filter.order).unwrap_or_default();
         pairs.push(("order", order.as_str().unwrap_or("asc").to_owned()));
     }
     if filter.event_sort != Default::default()
