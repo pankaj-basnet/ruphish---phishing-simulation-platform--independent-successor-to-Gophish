@@ -1696,3 +1696,29 @@ test('resource responses embed safe current, deleted and unknown attribution wit
   assert.equal(group.edited_at, null);
   assert.equal((await f.request('/api/authors')).status, 404);
 });
+
+test('a saved group downloads as protected CSV that the import review accepts', async () => {
+  const data = dataset(now);
+  data.groups[0].targets = [
+    { first_name: 'Zoë, "Z"', last_name: '@command', email: 'z@example.test', position: '=1+1' },
+    { first_name: '', last_name: '', email: 'a@example.test', position: '' },
+  ];
+  const f = setup(new Map(), data);
+  const download = (id) =>
+    f.api.execute(new Request(`https://demo.example.test/api/groups/${id}/download`));
+  assert.equal((await download(1)).status, 401);
+  await f.login();
+  assert.equal((await download(99999)).status, 404);
+  const response = await download(1);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
+  const review = await f.request('/api/import/group/review', 'POST', {
+    content: await response.text(),
+  });
+  assert.deepEqual(review.value.columns, ['First Name', 'Last Name', 'Email', 'Position']);
+  assert.deepEqual(review.value.errors, []);
+  assert.deepEqual(review.value.targets, [
+    { first_name: 'Zoë, "Z"', last_name: "'@command", email: 'z@example.test', position: "'=1+1" },
+    { first_name: '', last_name: '', email: 'a@example.test', position: '' },
+  ]);
+});

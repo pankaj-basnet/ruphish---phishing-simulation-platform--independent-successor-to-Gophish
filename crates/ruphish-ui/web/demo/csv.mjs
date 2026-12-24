@@ -1,4 +1,4 @@
-// In-memory CSV review for the static demo. Shared acceptance cases also run against the server.
+// In-memory CSV review and writing for the static demo. Shared acceptance cases also run against the server.
 // Resource writes remain simulated; no input is stored or sent over the network.
 const bytes = (value) => new TextEncoder().encode(value).length;
 const invalid = () => {
@@ -137,4 +137,25 @@ export function reviewCsv({ content, columns }) {
     }
   }
   return result;
+}
+
+const protectedText = (value) => {
+  const text = String(value ?? '');
+  return /^[ \t\r\n]*[=+@-]|^[\t\r\n]/.test(text) ? `'${text}` : text;
+};
+
+export const csv = (rows) => {
+  const cell = (value) => `"${protectedText(value).replaceAll('"', '""')}"`;
+  return `${rows.map((row) => row.map(cell).join(',')).join('\r\n')}\r\n`;
+};
+
+export function groupResponse(group) {
+  const rows = group.targets.map((r) => [r.first_name, r.last_name, r.email, r.position]);
+  return new Response(csv([['First Name', 'Last Name', 'Email', 'Position'], ...rows]), {
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="group-${group.id}.csv"`,
+      'cache-control': 'no-store',
+    },
+  });
 }

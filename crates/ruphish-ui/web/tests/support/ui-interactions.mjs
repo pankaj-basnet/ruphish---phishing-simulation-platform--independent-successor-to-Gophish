@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -61,6 +62,7 @@ const path =
     'missing-mailbox-values': '/reporting-mailboxes/1',
     'history-domain': '/domains/1',
     'detail-group': '/groups/1',
+    'group-download': '/groups/1',
     'detail-template': '/templates/1',
     'detail-page': '/pages/1',
     'detail-learning': '/learning-pages/1',
@@ -203,6 +205,7 @@ if (
   scenario.startsWith('empty-') ||
   scenario.startsWith('missing-') ||
   scenario === 'history-domain' ||
+  scenario === 'group-download' ||
   scenario.startsWith('integration-') ||
   scenario.startsWith('campaign-wizard') ||
   scenario === 'sort-directory' ||
@@ -471,6 +474,7 @@ let recoveryAccepted = false;
 let recoveryRevision;
 let holdRecoveryRead = false;
 let releaseRecoveryRead;
+const groupDownloads = [];
 
 globalThis.fetch = async (request, options) => {
   const url = new URL(request.url);
@@ -726,7 +730,7 @@ globalThis.fetch = async (request, options) => {
     const response = await api.execute(request, options);
     const value = await response.json();
     value.features = { ...value.features, ...featureOverrides };
-    if (scenario === 'dashboard-drafts-readonly') {
+    if (['dashboard-drafts-readonly', 'group-download'].includes(scenario)) {
       value.user.role = {
         slug: 'custom-viewer',
         name: 'Custom viewer',
@@ -770,6 +774,11 @@ globalThis.fetch = async (request, options) => {
     return new Response(JSON.stringify(value), {
       status: response.status,
       headers: response.headers,
+    });
+  }
+  if (scenario === 'group-download' && url.pathname === '/api/groups/1/download') {
+    return new Promise((resolve) => {
+      groupDownloads.push({ request, respond: resolve });
     });
   }
   if (request.method === 'POST' && url.pathname.endsWith('/events')) {
@@ -895,7 +904,8 @@ async function until(condition) {
         scenario.startsWith('missing-') ||
         scenario.startsWith('detail-') ||
         scenario.startsWith('profile-test-') ||
-        scenario === 'history-domain') &&
+        scenario === 'history-domain' ||
+        scenario === 'group-download') &&
       performance.now() > deadline
     ) {
       const current = win.document.querySelector('[aria-current="step"]')?.textContent;
@@ -1820,6 +1830,55 @@ if (
     assert.equal(history.querySelectorAll('tbody tr').length, 1);
     assert.ok(history.querySelector('.table-empty').hidden);
   }
+  process.exit(0);
+}
+
+if (scenario === 'group-download') {
+  const button = (...labels) =>
+    [...document.querySelectorAll('button')].find((b) => labels.includes(b.textContent.trim()));
+  const feedback = (tone) => document.querySelector(`.form-message.${tone}.has-content`);
+  const saved = [];
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (event.target.tagName === 'A' && event.target.download) {
+        event.preventDefault();
+        saved.push({ name: event.target.download, content: fetchBlob(event.target.href) });
+      }
+    },
+    true,
+  );
+  const fetchBlob = async (href) => (await resolveObjectURL(href)).text();
+  await until(() => button('Download CSV'));
+  assert.equal(button('Delete')?.hidden ?? true, true, 'the account cannot modify groups');
+  assert.match(button('Download CSV').title, /saved group.*Unsaved changes/);
+
+  button('Download CSV').click();
+  await until(() => groupDownloads.length === 1 && button('Downloading…'));
+  assert.equal(button('Downloading…').disabled, true);
+  button('Downloading…').click();
+  await nextTurn();
+  assert.equal(groupDownloads.length, 1, 'a pending download cannot be duplicated');
+  const { headers } = groupDownloads[0].request;
+  assert.equal(headers.get('authorization'), null, 'the session cookie authenticates downloads');
+  assert.equal(headers.get('x-ruphish-client'), 'browser');
+  groupDownloads[0].respond(
+    new Response(JSON.stringify({ success: false, code: 'SERVICE_BUSY' }), { status: 503 }),
+  );
+  await until(() => feedback('error') && button('Download CSV'));
+  assert.equal(feedback('success'), null);
+  assert.equal(saved.length, 0, 'a failed download saves no file');
+
+  button('Download CSV').click();
+  await until(() => groupDownloads.length === 2);
+  assert.equal(feedback('error'), null, 'retrying clears the previous failure');
+  groupDownloads[1].respond(await api.execute(groupDownloads[1].request));
+  await until(() => feedback('success') && button('Download CSV'));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].name, `${data.groups[0].name}.csv`);
+  const content = await saved[0].content;
+  assert.match(content, /^"First Name","Last Name","Email","Position"\r\n/);
+  assert.equal(content.trim().split('\r\n').length, data.groups[0].targets.length + 1);
   process.exit(0);
 }
 

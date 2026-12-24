@@ -1,3 +1,4 @@
+import { csv } from './csv.mjs';
 import { countValues, eventLabel, metrics } from './reporting.mjs';
 // Minimal uncompressed OOXML workbook for synthetic demo downloads only.
 const encode = (value) => new TextEncoder().encode(value);
@@ -133,11 +134,6 @@ function secondsDate(seconds) {
     : '';
 }
 
-const protectedText = (value) => {
-  const text = String(value ?? '');
-  return /^[ \t\r\n]*[=+@-]|^[\t\r\n]/.test(text) ? `'${text}` : text;
-};
-
 export function exportResponse(value, query) {
   const format = query.get('format') ?? 'csv';
   const scope = query.get('scope') ?? 'recipients';
@@ -215,8 +211,7 @@ export function exportResponse(value, query) {
   let bytes;
   let mime;
   if (format === 'csv') {
-    const cell = (value) => `"${protectedText(value).replaceAll('"', '""')}"`;
-    bytes = `${(scope === 'events' ? events : recipients).map((row) => row.map(cell).join(',')).join('\r\n')}\r\n`;
+    bytes = csv(scope === 'events' ? events : recipients);
     mime = 'text/csv; charset=utf-8';
   } else {
     const summary = [

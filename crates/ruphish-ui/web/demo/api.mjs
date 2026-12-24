@@ -3,7 +3,7 @@ import { starterCatalog } from '../../../ruphish-http/src/starter_templates/cata
 import { dataset, DAY, iso, policy, features } from '../../../../assets/website-demo/dataset.mjs';
 import { exportResponse } from './export.mjs';
 import { namedCounts, eventKinds, recordedKind, eventLabel } from './reporting.mjs';
-import { reviewCsv } from './csv.mjs';
+import { groupResponse, reviewCsv } from './csv.mjs';
 import { recipientOrder, eventOrder, keyset } from './sorting.mjs';
 
 const kinds = ['Email Sent', 'Email Opened', 'Clicked Link', 'Submitted Data', 'Email Reported'];
@@ -1382,6 +1382,9 @@ export function createDemoApi({
         return failure(404);
       }
       if (operation) {
+        if (method === 'GET' && family === 'groups' && operation === 'download') {
+          return groupResponse(row);
+        }
         if (
           method === 'POST' &&
           ((family === 'domains' && operation === 'verify') ||

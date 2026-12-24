@@ -22,29 +22,32 @@ pub(super) fn show(api: Api, token: String, family: Family, id: String) -> impl 
     let data = Signal::derive(move || read.data.get().map(|(value, _)| value));
     let revision = Signal::derive(move || read.data.get().and_then(|(_, revision)| revision));
     let message = Message::new(String::new());
-    let can_view = use_context::<ResourceAccess>().is_some();
-    let token = StoredValue::new(token); // <-- moved up, before download_csv uses it
-    let csv_busy = RwSignal::new(false);
-    let download_csv = move |value: ruphish_contracts::resources::details::Resource| {
-        if csv_busy.get_untracked() {
-            return;
-        }
-        csv_busy.set(true);
-        message.clear();
-        let id = value.metadata.id;
-        let name = value.metadata.name.clone();
-        let token = token.get_value();
-        leptos::task::spawn_local(async move {
-            let result = crate::api::transport::download_group_csv(api, &token, id, &name).await;
-            csv_busy.set(false);
-            if let Err(e) = result {
-                message.error(e);
-            }
-        });
-    };
     let can_edit = use_context::<ResourceAccess>().is_some_and(|access| access.0);
     let deletion = ResourceDeletion::new();
-
+    let token = StoredValue::new(token);
+    let downloading = RwSignal::new(false);
+    let tasks = crate::shared::tasks::ViewTasks::default();
+    let download_csv = move |id: i64, name: String| {
+        if downloading.get_untracked() {
+            return;
+        }
+        message.clear();
+        downloading.set(true);
+        tasks.spawn(async move {
+            match api
+                .download(
+                    &format!("/api/groups/{id}/download"),
+                    &format!("{name}.csv"),
+                )
+                .await
+            {
+                Ok(()) => message
+                    .local_status(leptos_i18n::t_string!(i18n, ui.export_downloaded).to_owned()),
+                Err(error) => message.error(error),
+            }
+            downloading.set(false);
+        });
+    };
     let testing = (family == Family::Profiles)
         .then_some(profile_id)
         .flatten()
@@ -85,19 +88,18 @@ pub(super) fn show(api: Api, token: String, family: Family, id: String) -> impl 
             >
                 {move || {
                     data.get()
-    .map(|value| {
-        let attribution = value.metadata.attribution.clone();
-        let id = value.metadata.id;
-        let name = value.metadata.name.clone();
-        let export = value.clone();
-        let export_name = name.clone();
-        let delete_name = name.clone();
-        let csv_value = value.clone();
-        let body_value = value;
+                        .map(|value| {
+                            let attribution = value.metadata.attribution.clone();
+                            let id = value.metadata.id;
+                            let name = value.metadata.name.clone();
+                            let export = value.clone();
+                            let export_name = name.clone();
+                            let csv_name = name.clone();
+                            let delete_name = name.clone();
+                            view! {
+                                <PageHeader title=name>
 
-        view! {
-            <PageHeader title=name>
-                {testing.map(|testing| testing.actions())}
+                                    {testing.map(|testing| testing.actions())}
                                     <RefreshButton
                                         fetching=read.fetching
                                         on_refresh=Callback::new(move |()| {
@@ -136,37 +138,38 @@ pub(super) fn show(api: Api, token: String, family: Family, id: String) -> impl 
                                             &export_name,
                                             message,
                                         )>{tr!(ui.export_json)}</ActionButton>
+                                        {(family == Family::Groups)
+                                            .then(|| {
+                                                view! {
+                                                    <ActionButton
+                                                        disabled=downloading
+                                                        title=trs!(ui.download_csv_saved_group)
+                                                        on_click=move |_| download_csv(id, csv_name.clone())
+                                                    >
+                                                        {move || {
+                                                            if downloading.get() {
+                                                                tr!(ui.downloading_csv).into_any()
+                                                            } else {
+                                                                tr!(ui.download_csv).into_any()
+                                                            }
+                                                        }}
+                                                    </ActionButton>
+                                                }
+                                            })}
                                     </ResourceActions>
-                {(family == Family::Groups)
-                    .then(move || {
-                        view! {
-                            <ActionButton
-                                disabled=Signal::derive(move || csv_busy.get())
-                                on_click=move |_| download_csv(csv_value.clone())
-                            >
-                                {move || {
-                                    if csv_busy.get() {
-                                        tr!(ui.downloading_csv).into_any()
-                                    } else {
-                                        tr!(ui.download_csv).into_any()
-                                    }
-                                }}
-                            </ActionButton>
-                        }
-                    })}
-            </PageHeader>
-            <div class="settings-stack">
-                {testing.map(|testing| testing.email_form())}
-                <DetailCard>
-                    {message.view()} {body(body_value)}
-                    {testing.map(|testing| testing.results())}
-                    <AttributionInfo value=Signal::derive(move || {
-                        attribution.clone()
-                    }) />
-                </DetailCard>
-            </div>
-        }
-    })
+                                </PageHeader>
+                                <div class="settings-stack">
+                                    {testing.map(|testing| testing.email_form())}
+                                    <DetailCard>
+                                        {message.view()} {body(value)}
+                                        {testing.map(|testing| testing.results())}
+                                        <AttributionInfo value=Signal::derive(move || {
+                                            attribution.clone()
+                                        }) />
+                                    </DetailCard>
+                                </div>
+                            }
+                        })
                 }}
             </QueryBoundary>
         </ManagementPage>

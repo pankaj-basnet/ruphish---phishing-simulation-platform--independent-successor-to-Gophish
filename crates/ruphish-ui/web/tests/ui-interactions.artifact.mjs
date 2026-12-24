@@ -48,6 +48,7 @@ for (const scenario of [
   'missing-mailbox-values',
   'history-domain',
   'detail-group',
+  'group-download',
   'detail-template',
   'detail-page',
   'detail-learning',

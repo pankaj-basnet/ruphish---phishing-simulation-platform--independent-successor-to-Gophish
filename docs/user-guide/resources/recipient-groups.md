@@ -55,10 +55,11 @@ Use **Duplicate** for an independent copy, or **Export JSON** to transfer a grou
 
 ## Download a group as CSV
 
-A saved group's recipients can be downloaded as a CSV file using the same
-column layout as import (`First Name, Last Name, Email, Position`) — see
-[`GET /api/groups/{id}/download`](../../api/groups.md#get-apigroupsiddownload)
-for the request format.
+Open a saved group and select **Download CSV**. Read-only access is enough. The file contains the group as last saved; changes still open in the editor are not included, so save them first if you need them in the file.
+
+The CSV uses the same column layout as import (`First Name, Last Name, Email, Position`). To reuse it, edit the file and import it as described in [Import a CSV file](#import-a-csv-file). Importing does not change the group you downloaded.
+
+To download groups from a script, use [`GET /api/groups/{id}/download`](../../api/groups.md#get-apigroupsiddownload).
 
 ### Reviewing protected cells before saving a reimported group
 
