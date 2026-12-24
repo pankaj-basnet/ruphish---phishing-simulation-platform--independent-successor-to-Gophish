@@ -22,9 +22,29 @@ pub(super) fn show(api: Api, token: String, family: Family, id: String) -> impl 
     let data = Signal::derive(move || read.data.get().map(|(value, _)| value));
     let revision = Signal::derive(move || read.data.get().and_then(|(_, revision)| revision));
     let message = Message::new(String::new());
+    let can_view = use_context::<ResourceAccess>().is_some();
+    let token = StoredValue::new(token); // <-- moved up, before download_csv uses it
+    let csv_busy = RwSignal::new(false);
+    let download_csv = move |value: ruphish_contracts::resources::details::Resource| {
+        if csv_busy.get_untracked() {
+            return;
+        }
+        csv_busy.set(true);
+        message.clear();
+        let id = value.metadata.id;
+        let name = value.metadata.name.clone();
+        let token = token.get_value();
+        leptos::task::spawn_local(async move {
+            let result = crate::api::transport::download_group_csv(api, &token, id, &name).await;
+            csv_busy.set(false);
+            if let Err(e) = result {
+                message.error(e);
+            }
+        });
+    };
     let can_edit = use_context::<ResourceAccess>().is_some_and(|access| access.0);
     let deletion = ResourceDeletion::new();
-    let token = StoredValue::new(token);
+
     let testing = (family == Family::Profiles)
         .then_some(profile_id)
         .flatten()
@@ -65,17 +85,19 @@ pub(super) fn show(api: Api, token: String, family: Family, id: String) -> impl 
             >
                 {move || {
                     data.get()
-                        .map(|value| {
-                            let attribution = value.metadata.attribution.clone();
-                            let id = value.metadata.id;
-                            let name = value.metadata.name.clone();
-                            let export = value.clone();
-                            let export_name = name.clone();
-                            let delete_name = name.clone();
-                            view! {
-                                <PageHeader title=name>
+    .map(|value| {
+        let attribution = value.metadata.attribution.clone();
+        let id = value.metadata.id;
+        let name = value.metadata.name.clone();
+        let export = value.clone();
+        let export_name = name.clone();
+        let delete_name = name.clone();
+        let csv_value = value.clone();
+        let body_value = value;
 
-                                    {testing.map(|testing| testing.actions())}
+        view! {
+            <PageHeader title=name>
+                {testing.map(|testing| testing.actions())}
                                     <RefreshButton
                                         fetching=read.fetching
                                         on_refresh=Callback::new(move |()| {
@@ -115,19 +137,36 @@ pub(super) fn show(api: Api, token: String, family: Family, id: String) -> impl 
                                             message,
                                         )>{tr!(ui.export_json)}</ActionButton>
                                     </ResourceActions>
-                                </PageHeader>
-                                <div class="settings-stack">
-                                    {testing.map(|testing| testing.email_form())}
-                                    <DetailCard>
-                                        {message.view()} {body(value)}
-                                        {testing.map(|testing| testing.results())}
-                                        <AttributionInfo value=Signal::derive(move || {
-                                            attribution.clone()
-                                        }) />
-                                    </DetailCard>
-                                </div>
-                            }
-                        })
+                {(family == Family::Groups)
+                    .then(move || {
+                        view! {
+                            <ActionButton
+                                disabled=Signal::derive(move || csv_busy.get())
+                                on_click=move |_| download_csv(csv_value.clone())
+                            >
+                                {move || {
+                                    if csv_busy.get() {
+                                        tr!(ui.downloading_csv).into_any()
+                                    } else {
+                                        tr!(ui.download_csv).into_any()
+                                    }
+                                }}
+                            </ActionButton>
+                        }
+                    })}
+            </PageHeader>
+            <div class="settings-stack">
+                {testing.map(|testing| testing.email_form())}
+                <DetailCard>
+                    {message.view()} {body(body_value)}
+                    {testing.map(|testing| testing.results())}
+                    <AttributionInfo value=Signal::derive(move || {
+                        attribution.clone()
+                    }) />
+                </DetailCard>
+            </div>
+        }
+    })
                 }}
             </QueryBoundary>
         </ManagementPage>

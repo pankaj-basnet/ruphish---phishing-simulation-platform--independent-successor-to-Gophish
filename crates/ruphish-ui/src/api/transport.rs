@@ -1,7 +1,10 @@
 //! Request construction shared by the browser UI and executable WASM tests.
+use crate::api::client::Api;
 use gloo_net::http::Request;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
 
 #[cfg_attr(not(feature = "demo"), wasm_bindgen(module = "/web/http.mjs"))]
 #[cfg_attr(feature = "demo", wasm_bindgen(module = "/web/generated/demo.js"))]
@@ -216,4 +219,159 @@ pub fn download_recipient_template() -> Result<(), String> {
         .to_owned()
     })?;
     save_file(&value, "recipient-template.csv")
+}
+
+/// Parse a filename out of a `Content-Disposition: attachment; filename="..."`
+/// header value. Pure and native-testable on purpose.
+pub(crate) fn filename_from_content_disposition(header: &str) -> Option<String> {
+    let marker = "filename=\"";
+    let start = header.find(marker)? + marker.len();
+    let rest = &header[start..];
+    let end = rest.find('"')?;
+    let name = &rest[..end];
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Download a saved recipient group's recipients as a CSV file.
+///
+/// On success, triggers a browser file-save but with the
+/// response bytes used as-is (already correctly-escaped, formula-protected
+/// CSV from the server) rather than re-serializing anything client-side.
+pub(crate) async fn download_group_csv(
+    api: Api,
+    token: &str,
+    id: i64,
+    fallback_name: &str,
+) -> Result<(), String> {
+    let window = web_sys::window().ok_or_else(|| "Browser window unavailable".to_owned())?;
+
+    let init = web_sys::RequestInit::new();
+    init.set_method("GET");
+    init.set_headers(&{
+        let headers =
+            web_sys::Headers::new().map_err(|_| "Could not build request headers".to_owned())?;
+        headers
+            .set("Authorization", &format!("Bearer {token}"))
+            .map_err(|_| "Could not set the Authorization header".to_owned())?;
+        JsValue::from(headers)
+    });
+
+    let request =
+        web_sys::Request::new_with_str_and_init(&format!("/api/groups/{id}/download"), &init)
+            .map_err(|_| "Could not build the download request".to_owned())?;
+
+    let response_value = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| "The download request failed to reach the server".to_owned())?;
+    let response: web_sys::Response = response_value
+        .dyn_into()
+        .map_err(|_| "Unexpected response from the server".to_owned())?;
+
+    if !response.ok() {
+        // Mirror the JSON-error shape the rest of the UI expects where possible;
+        // fall back to a generic message rather than guessing at a body format.
+        return Err(match response.status() {
+            401 => "Sign in again to download this group.".to_owned(),
+            403 => "You don't have permission to download this group.".to_owned(),
+            404 => "This group no longer exists.".to_owned(),
+            _ => format!("The download failed ({})", response.status()),
+        });
+    }
+
+    let disposition = response.headers().get("content-disposition").ok().flatten();
+    let filename = disposition
+        .as_deref()
+        .and_then(filename_from_content_disposition)
+        .unwrap_or_else(|| format!("{fallback_name}.csv"));
+
+    let buffer_value = JsFuture::from(
+        response
+            .array_buffer()
+            .map_err(|_| "Could not read the downloaded file".to_owned())?,
+    )
+    .await
+    .map_err(|_| "Could not read the downloaded file".to_owned())?;
+    let bytes = js_sys::Uint8Array::new(&buffer_value).to_vec();
+
+    save_bytes_as_file(&bytes, &filename, "text/csv;charset=utf-8")
+}
+
+/// Shared browser "save these bytes as a file" primitive
+///
+/// `content_editor::download_template` should be updated to call this with
+/// `"application/json;charset=utf-8"` instead of keeping its own copy of the
+/// Blob/anchor logic — see the companion diff note in the explainer doc.
+pub(crate) fn save_bytes_as_file(
+    bytes: &[u8],
+    filename: &str,
+    mime_type: &str,
+) -> Result<(), String> {
+    let window = web_sys::window().ok_or_else(|| "Browser window unavailable".to_owned())?;
+    let document = window
+        .document()
+        .ok_or_else(|| "Browser document unavailable".to_owned())?;
+    let body = document
+        .body()
+        .ok_or_else(|| "Browser document has no body".to_owned())?;
+    let anchor = document
+        .create_element("a")
+        .map_err(|_| "Could not start the download".to_owned())?
+        .dyn_into::<web_sys::HtmlElement>()
+        .map_err(|_| "Could not start the download".to_owned())?;
+    anchor
+        .set_attribute("download", filename)
+        .map_err(|_| "Could not start the download".to_owned())?;
+    anchor
+        .set_attribute("hidden", "")
+        .map_err(|_| "Could not start the download".to_owned())?;
+
+    let parts = js_sys::Array::new();
+    parts.push(&js_sys::Uint8Array::from(bytes));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type(mime_type);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+        .map_err(|_| "Could not prepare the file for download".to_owned())?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|_| "Could not prepare the file for download".to_owned())?;
+
+    let started = (|| -> Result<(), JsValue> {
+        anchor.set_attribute("href", &url)?;
+        body.append_child(&anchor)?;
+        anchor.click();
+        anchor.remove();
+        Ok(())
+    })();
+    if started.is_err() {
+        let _ = web_sys::Url::revoke_object_url(&url);
+        return Err("Could not start the download".to_owned());
+    }
+
+    let cleanup = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    let _ = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(cleanup.unchecked_ref(), 1_000);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filename_from_content_disposition;
+
+    #[test]
+    fn extracts_quoted_filename_and_ignores_missing_or_malformed_headers() {
+        assert_eq!(
+            filename_from_content_disposition("attachment; filename=\"Q1 2027 Finance Team.csv\""),
+            Some("Q1 2027 Finance Team.csv".to_owned())
+        );
+        assert_eq!(filename_from_content_disposition("attachment"), None);
+        assert_eq!(
+            filename_from_content_disposition("attachment; filename=\"\""),
+            None
+        );
+        assert_eq!(
+            filename_from_content_disposition("attachment; filename=unquoted.csv"),
+            None
+        );
+    }
 }

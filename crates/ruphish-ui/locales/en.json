@@ -486,6 +486,8 @@
     "preview_landing_page": "Preview landing page",
     "no_landing_page": "No landing page",
     "export_json": "Export JSON",
+    "download_csv": "Download CSV",
+    "downloading_csv": "Downloading…",
     "content": "Content",
     "saved_html_template_expressions_are_shown_as_authored_scripts_and_external_resou": "Saved HTML. Template expressions are shown as authored; scripts and external resources are blocked.",
     "saved_content_preview": "Saved content preview",

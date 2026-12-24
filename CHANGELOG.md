@@ -12,7 +12,8 @@ Development previews have short notes on GitHub Releases. This changelog records
 - Built-in `Viewer` role with read/export access (`view_objects`) and no modify or administration permissions. New and upgraded SQLite, MySQL, and PostgreSQL installations receive the role automatically and idempotently; custom roles and permission mappings are preserved. (#114) (by [@pankaj-basnet](https://github.com/pankaj-basnet) in #151).
 - State the reporting mode in campaign, result, and webhook payloads, and address event history and corrections by campaign participant, in preparation for pseudonymous campaigns; API clients must replace the recipient history and event routes, see [Upgrade to 0.2.0](https://ruphish.com/docs/migration/releases/0-2-0/) (#135) (by [@srothgan](https://github.com/srothgan) in #162).
 - Export pseudonymous campaigns to CSV and Excel by participant, without names, addresses, positions, or client categories, in preparation for pseudonymous campaigns (#136) (by [@srothgan](https://github.com/srothgan)).
-
+- Add a "Download CSV" action to the saved recipient group page, so any account with read access to groups can download a group's recipients as CSV without needing write access (#113).
+  
 ### Dependencies
 
 - Update vulnerable Rust and JavaScript dependencies (by [@srothgan](https://github.com/srothgan) in #149).

@@ -486,6 +486,8 @@
     "preview_landing_page": "Landingpage-Vorschau",
     "no_landing_page": "Keine Landingpage",
     "export_json": "JSON exportieren",
+    "download_csv": "CSV herunterladen",
+    "downloading_csv": "Herunterladen…",
     "content": "Inhalt",
     "saved_html_template_expressions_are_shown_as_authored_scripts_and_external_resou": "Gespeichertes HTML. Vorlagenausdrücke werden unverändert angezeigt; Skripte und externe Ressourcen sind gesperrt.",
     "saved_content_preview": "Vorschau der gespeicherten Inhalte",
