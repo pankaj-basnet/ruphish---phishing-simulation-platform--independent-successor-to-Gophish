@@ -2,6 +2,19 @@
 use crate::database::sqlite::campaigns::*;
 use ruphish_application::delivery::MessageInput;
 
+/// Read the campaign-owned hold inside the current transaction. Absence of
+/// a row means "resumed" (pre-#118 campaigns upgrade without a hold).
+async fn sending_paused(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, campaign_id: i64) -> Result<bool, Error> {
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM ruphish_sending_hold WHERE campaign_id=?",
+    )
+    .bind(campaign_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?;
+    Ok(state.as_deref() == Some("paused"))
+}
+
 #[async_trait::async_trait]
 impl Queue for Campaigns {
     async fn release(&self, claim: &Claim, now: i64) -> Result<bool, Error> {
@@ -61,7 +74,13 @@ impl Queue for Campaigns {
             tx.commit().await.map_err(storage)?;
             return Ok(None);
         }
-        let row = sqlx::query(crate::database::sqlite::worker_sql::CANDIDATE)
+        // First enforcement point (#117 item 2): exclude any delivery whose
+        // campaign currently carries an active sending hold from candidacy.
+        // This never touches queued delivery rows or their due times.
+        let row = sqlx::query(&format!(
+            "{} AND NOT EXISTS (SELECT 1 FROM ruphish_sending_hold h WHERE h.campaign_id = ruphish_delivery.campaign_id AND h.state='paused')",
+            crate::database::sqlite::worker_sql::CANDIDATE
+        ))
             .bind(now)
             .bind(now)
             .bind(now)
@@ -156,6 +175,15 @@ impl Queue for Campaigns {
                 .await
                 .map_err(storage)?;
         let Some(_) = active else { return Ok(false) };
+        // The durable submission-authorization boundary.
+        // A pause that commits before this check
+        // blocks the attempt here even though claim() let it through
+        // earlier; a pause that lands after this check does not recall an
+        // attempt that already armed.
+        if sending_paused(&mut tx, claim.campaign_id).await? {
+            tx.commit().await.map_err(storage)?;
+            return Ok(false);
+        }
         let domain_ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ruphish_campaign_domains cd JOIN ruphish_domains d ON d.id=cd.domain_id WHERE cd.campaign_id=?  AND d.enabled=1 AND (SELECT eligible_until FROM ruphish_domain_policy WHERE id=d.id)>?)").bind(claim.campaign_id).bind(now).fetch_one(&mut *tx).await.map_err(storage)?;
         if !domain_ready {
             return Ok(false);

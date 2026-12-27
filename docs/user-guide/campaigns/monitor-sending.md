@@ -25,6 +25,16 @@ The default order brings recipients needing attention to the top. The progress c
 | Sending unconfirmed | The message may have been accepted. Check the provider before choosing a recovery action. |
 | Cancelled | Pending work was cancelled. Previously submitted messages cannot be recalled. |
 
+## Pause and resume sending
+
+Use **Pause sending** to stop new submissions for a campaign without losing queued work, delivery history, or attempt history. Participant pages, link tracking, report collection, and existing webhooks keep working while sending is paused — pausing does not take the campaign offline for recipients who already received a message. An attempt already authorized for submission when you pause may still finish and settle after the pause takes effect; Ruphish does not promise it can recall an in-flight send.
+
+The interface shows **Sending paused** as a delivery-level state, not a claim that the whole campaign is suspended.
+
+Use **Resume sending** to remove the hold. Resuming does not reschedule anyone: future work keeps its original due time, and work that was already due becomes eligible again under the campaign's normal capacity, working-hour, domain, and sending-profile rules. Before confirming, check the shown overdue-pending-delivery count — delivery can concentrate shortly after resume as that backlog becomes eligible together.
+
+Pausing and resuming require the same permission as other campaign edits. Resuming does not clear a blocked sending profile or retry failed or unconfirmed sends automatically; use the recovery actions described above for those. A completed campaign cannot be paused or resumed, and completing a campaign while it is paused still closes it normally.
+
 ### Delivery failures after sending
 
 A mail server can accept an email and fail to deliver it later, for example because the recipient address does not exist. It may send a delivery-failure notice (bounce) to the sender. Ruphish does not process these later bounces, so a bounce does not change the **Email sent** status or sent counts.

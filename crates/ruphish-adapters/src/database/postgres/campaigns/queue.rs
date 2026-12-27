@@ -153,6 +153,16 @@ impl Queue for Campaigns {
                 .await
                 .map_err(storage)?;
         let Some(_) = active else { return Ok(false) };
+        // Durable submission-authorization boundary (#117 item 2, #118). A pause that
+        // committed before this check blocks the attempt here even though claim()
+        // (via the CANDIDATE query's hold filter) let it through earlier; a pause
+        // that lands after this check does not recall an attempt that already armed.
+        if sending_paused(&mut tx, claim.campaign_id).await? {
+            tx.commit()
+                .await
+                .map_err(|e| Error::Storage(crate::database::postgres::commit_error(e)))?;
+            return Ok(false);
+        }
         let domain_ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ruphish_campaign_domains cd JOIN ruphish_domains d ON d.id=cd.domain_id WHERE cd.campaign_id=$1  AND d.enabled=TRUE AND (SELECT eligible_until FROM ruphish_domain_policy WHERE id=d.id)>$2)").bind(claim.campaign_id).bind(now).fetch_one(&mut *tx).await.map_err(storage)?;
         if !domain_ready {
             return Ok(false);
@@ -250,6 +260,18 @@ impl Queue for Campaigns {
     }
 }
 
+/// Read the campaign-owned sending hold inside the current transaction.
+/// Absence of a row means "resumed" (pre-#118 campaigns upgrade without a hold).
+async fn sending_paused(tx: &mut PgConnection, campaign_id: i64) -> Result<bool, Error> {
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM ruphish_sending_hold WHERE campaign_id=$1")
+            .bind(campaign_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage)?;
+    Ok(state.as_deref() == Some("paused"))
+}
+
 async fn recover(pool: &PgPool, now: i64) -> Result<(), Error> {
     let campaigns:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT campaign_id FROM ruphish_delivery WHERE state IN ('preparing','submitting') AND lease_until<=$1 ORDER BY campaign_id LIMIT 100").bind(now).fetch_all(pool).await.map_err(storage)?;
     for campaign in campaigns {
@@ -304,6 +326,9 @@ async fn candidate(
     now: i64,
     id: Option<i64>,
 ) -> Result<Option<PgRow>, Error> {
+    // Exclude any delivery whose campaign currently carries an active sending
+    // hold from candidacy (#117 item 2, #118 first enforcement point). This
+    // never touches queued delivery rows, their due times, or retry budgets.
     sqlx::query(crate::database::postgres::worker_sql::CANDIDATE)
         .bind(id)
         .bind(id)

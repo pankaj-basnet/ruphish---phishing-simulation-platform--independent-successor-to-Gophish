@@ -1145,6 +1145,60 @@ Example response:
 }
 ```
 
+## POST `/api/campaigns/{id}/pause`
+
+Stop new submissions for this campaign while preserving queued work, delivery history, and observations. Participant links, landing pages, tracking, report collection, and existing webhook processing continue normally. An attempt already authorized for submission may still finish.
+
+**Request:** Optional body, `{ "sequence": integer or null }`. **Response:** `200 OK`, pause/resume result as `application/json`. `409 Conflict` if `sequence` is older than the currently persisted hold (a delayed or conflicting command).
+
+```sh
+curl --request POST "$RUPHISH_URL/api/campaigns/1/pause" \
+  --header "Authorization: Bearer $RUPHISH_API_KEY"
+```
+
+Example response:
+
+```json
+{
+  "campaign_id": 1,
+  "state": "paused",
+  "sequence": 1,
+  "applied": true
+}
+```
+
+| Attribute | Type | Contract |
+| --- | --- | --- |
+| `sequence` | `integer or null, request` | The hold sequence last observed by the caller; omit for a first pause. Stale/conflicting values return `409`. |
+| `campaign_id` | `integer` | The paused or resumed execution. |
+| `state` | `string` | `paused` or `resumed`: the confirmed persisted state. |
+| `sequence` | `integer, response` | The new persisted command sequence. |
+| `applied` | `boolean` | `true` for a freshly applied transition; `false` when the requested state was already in effect (safe to retry the same logical command). |
+
+A draft, or a campaign that has already completed, rejects pause/resume with `400 Bad Request`.
+
+## POST `/api/campaigns/{id}/resume`
+
+Remove an active sending hold. Existing due times are preserved; overdue work becomes eligible under ordinary capacity, working-hour, domain, and profile restrictions — it is not redistributed or given a new sending window.
+
+**Request:** Optional body, `{ "sequence": integer or null }`. **Response:** `200 OK`, same pause/resume result shape as above. `409 Conflict` on a stale/conflicting sequence.
+
+```sh
+curl --request POST "$RUPHISH_URL/api/campaigns/1/resume" \
+  --header "Authorization: Bearer $RUPHISH_API_KEY"
+```
+
+Example response:
+
+```json
+{
+  "campaign_id": 1,
+  "state": "resumed",
+  "sequence": 2,
+  "applied": true
+}
+```
+
 ## DELETE `/api/campaigns/{id}`
 
 Delete the execution and its retained campaign data.

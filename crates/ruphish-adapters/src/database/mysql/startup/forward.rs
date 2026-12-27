@@ -85,7 +85,7 @@ fn tables(
 }
 
 /// Forward migrations in version order.
-pub(super) const FORWARD: [Forward; 2] = [REPORTING_PARTICIPANTS, ADD_VIEWER_ROLE];
+pub(super) const FORWARD: [Forward; 3] = [REPORTING_PARTICIPANTS, ADD_VIEWER_ROLE, PAUSE_SENDING];
 
 const REPORTING_PARTICIPANTS: Forward = Forward {
     version: 2,
@@ -232,3 +232,58 @@ const ADD_VIEWER_ROLE: Forward = Forward {
     data: include_str!("../../../../migrations/mysql/3_add_viewer_role.sql"),
     removal: &[],
 };
+
+const PAUSE_SENDING: Forward = Forward {
+    version: 4,
+    description: "pause sending",
+    schema: &[
+        // Campaign-owned sending hold (issues #117, #118). Absence of a row means
+        // "resumed", so existing campaigns upgrade with no hold.
+        Step {
+            sql: r#"CREATE TABLE ruphish_sending_hold (
+  campaign_id BIGINT NOT NULL,
+  state VARCHAR(16) NOT NULL,
+  sequence BIGINT NOT NULL,
+  PRIMARY KEY (campaign_id),
+  CONSTRAINT ruphish_sending_hold_state CHECK (state IN ('paused', 'resumed')),
+  CONSTRAINT ruphish_sending_hold_sequence CHECK (sequence >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"#,
+            effect: Effect::Create(&[Object::Table("ruphish_sending_hold")]),
+        },
+        // Append-only control history, separate from `events` so pause/resume never
+        // inflates recipient engagement metrics. Written atomically with the hold.
+        Step {
+            sql: r#"CREATE TABLE ruphish_sending_control_history (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  campaign_id BIGINT NOT NULL,
+  actor BIGINT NOT NULL,
+  state VARCHAR(16) NOT NULL,
+  sequence BIGINT NOT NULL,
+  `at` BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  CONSTRAINT ruphish_sending_control_history_state CHECK (state IN ('paused', 'resumed')),
+  CONSTRAINT ruphish_sending_control_history_sequence CHECK (sequence >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"#,
+            effect: Effect::Create(&[Object::Table("ruphish_sending_control_history")]),
+        },
+        Step {
+            sql: "CREATE INDEX ruphish_sending_control_history_campaign ON ruphish_sending_control_history (campaign_id, id DESC)",
+            effect: Effect::Create(&[Object::Index(
+                "ruphish_sending_control_history",
+                "ruphish_sending_control_history_campaign",
+            )]),
+        },
+        // A given (campaign, sequence) can only be recorded once, so a retried write
+        // racing a concurrent one cannot double-append history for the same transition.
+        Step {
+            sql: "CREATE UNIQUE INDEX ruphish_sending_control_history_sequence ON ruphish_sending_control_history (campaign_id, sequence)",
+            effect: Effect::Create(&[Object::Index(
+                "ruphish_sending_control_history",
+                "ruphish_sending_control_history_sequence",
+            )]),
+        },
+    ],
+    data: include_str!("../../../../migrations/mysql/4_pause_sending.sql"),
+    removal: &[],
+};
+

@@ -49,6 +49,8 @@ pub(crate) fn routes() -> Router<AuthState> {
         .route("/api/campaigns/{id}/summary", get(summary))
         .route("/api/campaigns/{id}/context", get(context))
         .route("/api/campaigns/{id}/complete", post(complete))
+        .route("/api/campaigns/{id}/pause", post(pause))
+        .route("/api/campaigns/{id}/resume", post(resume))
         .route("/api/campaigns/{id}/delivery", get(deliveries))
         .route(
             "/api/campaigns/{id}/delivery/{result}/attempts",
@@ -564,6 +566,92 @@ async fn complete(context: Context, Path(id): Path<i64>) -> Result<Response, Rej
         None,
     )
 }
+
+/// Request body for pause/resume (issues #117, #118). `sequence` is optional:
+/// a caller with no prior read of the hold (e.g. the first pause) omits it;
+/// a caller reconciling after a 409 passes the sequence it last observed so a
+/// delayed, stale command is rejected rather than silently reapplied.
+#[derive(serde::Deserialize, Default)]
+struct SendingCommand {
+    sequence: Option<i64>,
+}
+
+/// Response body for a pause/resume command. `applied` distinguishes a
+/// freshly-applied transition from an idempotent replay of an
+/// already-applied one (#117 item 6: "repeated logical commands safe").
+#[derive(serde::Serialize)]
+struct SendingHoldEnvelope {
+    campaign_id: i64,
+    state: &'static str,
+    sequence: i64,
+    applied: bool,
+}
+
+fn encode_sending_change(change: app::SendingStateChange) -> SendingHoldEnvelope {
+    match change {
+        app::SendingStateChange::Applied(hold) => SendingHoldEnvelope {
+            campaign_id: hold.campaign_id,
+            state: hold.state.as_str(),
+            sequence: hold.sequence,
+            applied: true,
+        },
+        app::SendingStateChange::AlreadyApplied(hold) => SendingHoldEnvelope {
+            campaign_id: hold.campaign_id,
+            state: hold.state.as_str(),
+            sequence: hold.sequence,
+            applied: false,
+        },
+    }
+}
+
+fn sending_error(value: Error) -> Rejection {
+    match value {
+        Error::Invalid(message) => {
+            failure(StatusCode::BAD_REQUEST, ErrorCode::RequestInvalid, &message)
+        }
+        // Error::Changed (stale/conflicting command, per SendingHoldOutcome::Stale)
+        // is mapped to 409 by the shared error() helper, same as elsewhere in the API.
+        other => error(other),
+    }
+}
+
+/// Decode an optional-body command: pause/resume accept `{}` or no body at
+/// all when the caller has no sequence to reconcile against.
+fn decode_sending_command(body: &Bytes) -> Result<SendingCommand, Rejection> {
+    if body.is_empty() {
+        return Ok(SendingCommand::default());
+    }
+    ruphish_contracts::common::decode_request(body, MAX_REQUEST_BYTES).map_err(|_| {
+        failure(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::RequestInvalid,
+            "Invalid pause/resume request",
+        )
+    })
+}
+
+async fn pause(context: Context, Path(id): Path<i64>, body: Bytes) -> Result<Response, Rejection> {
+    let user = context.api(None).await?;
+    let input = decode_sending_command(&body)?;
+    let change = context
+        .campaigns()
+        .pause(user.identity, id, input.sequence, now())
+        .await
+        .map_err(sending_error)?;
+    response(StatusCode::OK, &encode_sending_change(change), None)
+}
+
+async fn resume(context: Context, Path(id): Path<i64>, body: Bytes) -> Result<Response, Rejection> {
+    let user = context.api(None).await?;
+    let input = decode_sending_command(&body)?;
+    let change = context
+        .campaigns()
+        .resume(user.identity, id, input.sequence, now())
+        .await
+        .map_err(sending_error)?;
+    response(StatusCode::OK, &encode_sending_change(change), None)
+}
+
 async fn delete(context: Context, Path(id): Path<i64>) -> Result<Response, Rejection> {
     let user = context.api(None).await?;
     context

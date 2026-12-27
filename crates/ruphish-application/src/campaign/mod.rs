@@ -11,6 +11,9 @@ use crate::{
     reporting::{Mode, ParticipantReference, Pseudonym},
     resources::{Error, Resource},
 };
+use ruphish_domain::campaign::state::{
+    validate_sending_command, CampaignStatus, SendingDesiredState, SendingHold, SendingHoldOutcome,
+};
 pub use ruphish_domain::campaign::*;
 
 /// Shared resource identity and optional reviewed revision.
@@ -447,6 +450,52 @@ pub struct Attempt {
     /// Message-ID for mail-server reconciliation.
     pub message_id: String,
 }
+
+
+/// Result of a pause/resume command, distinguishing a newly-applied transition
+/// from an idempotent replay and from a rejected stale/conflicting command —
+/// so the HTTP layer can return 200/409 without re-deriving the reason.
+pub enum SendingStateChange {
+    /// The transition was applied; this is the new persisted hold.
+    Applied(SendingHold),
+    /// The requested state was already persisted at/after this command.
+    AlreadyApplied(SendingHold),
+}
+
+/// Thin orchestration wrapper: validates the command against current campaign
+/// status and the persisted hold via [`validate_sending_command`], then asks
+/// the repository to persist the hold and control-history row atomically.
+/// Callers (HTTP handlers) are expected to have already checked the caller's
+/// campaign-modification permission before calling this.
+pub async fn set_sending_state(
+    repo: &dyn Repository,
+    caller: Identity,
+    campaign_id: i64,
+    campaign_status: CampaignStatus,
+    requested: SendingDesiredState,
+    requested_sequence: Option<i64>,
+    now: i64,
+) -> Result<SendingStateChange, Error> {
+    let current = repo
+        .sending_hold(campaign_id)
+        .await?
+        .unwrap_or_else(|| SendingHold::default_for(campaign_id));
+
+    match validate_sending_command(campaign_status, &current, requested, requested_sequence) {
+        Err(message) => Err(Error::Invalid(message.into())),
+        Ok(SendingHoldOutcome::Stale) => Err(Error::Changed),
+        Ok(SendingHoldOutcome::AlreadyApplied) => Ok(SendingStateChange::AlreadyApplied(current)),
+        Ok(SendingHoldOutcome::Apply { next_sequence }) => {
+            let hold = SendingHold {
+                campaign_id,
+                state: requested,
+                sequence: next_sequence,
+            };
+            repo.set_sending_hold(caller, hold.clone(), now).await?;
+            Ok(SendingStateChange::Applied(hold))
+        }
+    }
+}
 /// Persistence owns atomic claims, cancellation and outcome/event writes.
 #[async_trait::async_trait]
 pub trait Queue: Send + Sync {
@@ -562,3 +611,23 @@ pub trait Repository: drafts::Repository + crate::event_edit::Repository + Send 
 /// Campaign persistence capabilities supplied together by a database provider.
 pub trait Store: Repository + Queue {}
 impl<T: Repository + Queue> Store for T {}
+
+/// Repository addition: merge these two methods into the existing `Repository`
+/// trait (alongside `create_draft`, `save_draft`, etc. in `drafts.rs`'s trait,
+/// or this crate's own campaign Repository trait, whichever owns persistence).
+#[async_trait::async_trait]
+pub trait SendingHoldRepository: Send + Sync {
+    /// Current persisted hold, or `None` for a campaign with no row yet
+    /// (pre-#118 campaigns, or one never paused) — callers treat `None` as
+    /// [`SendingHold::default_for`], i.e. resumed.
+    async fn sending_hold(&self, campaign_id: i64) -> Result<Option<SendingHold>, Error>;
+
+    /// Upsert the hold and append one control-history row atomically. The
+    /// implementation must write both in a single transaction: this is the
+    /// "Persist one campaign-owned sending hold ... atomically" requirement
+    /// from #118, and the history insert relies on the same uniqueness
+    /// guarantee as the (campaign_id, sequence) index to stay idempotent
+    /// under a retried logical command.
+    async fn set_sending_hold(&self, caller: Identity, hold: SendingHold, now: i64)
+        -> Result<(), Error>;
+}

@@ -40,6 +40,10 @@ impl CampaignStatus {
             Self::Completed => "Completed",
         }
     }
+    /// Completion is terminal: a sending hold cannot keep a completed campaign paused.
+    pub fn can_hold_sending(self) -> bool {
+        !matches!(self, Self::Completed)
+    }
 }
 
 /// Transport state reported independently from recipient engagement.
@@ -177,4 +181,94 @@ pub enum DirectoryState {
     Draft(crate::campaign::draft::Status),
     /// Launched campaign lifecycle.
     Campaign(CampaignStatus),
+}
+
+/// Desired-state command for the campaign-owned sending hold. Explicit
+/// desired-state (not a toggle) so repeated/late commands are idempotent
+/// and comparable for staleness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendingDesiredState {
+    /// No submissions should be authorized for this campaign.
+    Paused,
+    /// Submissions proceed under ordinary eligibility rules.
+    Resumed,
+}
+impl SendingDesiredState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paused => "paused",
+            Self::Resumed => "resumed",
+        }
+    }
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "paused" => Some(Self::Paused),
+            "resumed" => Some(Self::Resumed),
+            _ => None,
+        }
+    }
+}
+
+/// One campaign-owned sending hold row. `sequence` is a monotonic command
+/// counter (not a timestamp) used to reject stale/conflicting commands
+/// regardless of clock skew; it increments on every accepted transition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendingHold {
+    pub campaign_id: i64,
+    pub state: SendingDesiredState,
+    pub sequence: i64,
+}
+impl SendingHold {
+    /// Campaigns created before this feature existed resume with no hold:
+    /// absence of a row means "resumed", never "paused".
+    pub fn default_for(campaign_id: i64) -> Self {
+        Self {
+            campaign_id,
+            state: SendingDesiredState::Resumed,
+            sequence: 0,
+        }
+    }
+    pub fn is_paused(&self) -> bool {
+        matches!(self.state, SendingDesiredState::Paused)
+    }
+}
+
+/// Validate a requested transition against campaign lifecycle and the
+/// currently persisted hold. Returns the next sequence number to persist,
+/// or an explicit reason the command is rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendingHoldOutcome {
+    /// Apply the transition; persist this sequence with the new state.
+    Apply { next_sequence: i64 },
+    /// Same desired state already persisted at/after this command: no-op, not an error.
+    AlreadyApplied,
+    /// A newer command already moved the hold past this one.
+    Stale,
+}
+pub fn validate_sending_command(
+    campaign_status: CampaignStatus,
+    current: &SendingHold,
+    requested: SendingDesiredState,
+    requested_sequence: Option<i64>,
+) -> Result<SendingHoldOutcome, &'static str> {
+    if !campaign_status.can_hold_sending() {
+        return Err("Completed campaigns cannot pause or resume sending");
+    }
+    if matches!(campaign_status, CampaignStatus::Created) {
+        return Err("Drafts have no running delivery to pause");
+    }
+    // A stale/conflicting command is one whose caller-supplied sequence is
+    // behind the persisted one (e.g. a delayed resume racing a newer pause).
+    if let Some(seen) = requested_sequence
+        && seen < current.sequence
+    {
+        return Ok(SendingHoldOutcome::Stale);
+    }
+    if current.state == requested {
+        return Ok(SendingHoldOutcome::AlreadyApplied);
+    }
+    Ok(SendingHoldOutcome::Apply {
+        next_sequence: current.sequence + 1,
+    })
 }

@@ -1,0 +1,5 @@
+-- Ruphish 0.2.0. Campaign-owned sending hold for pause/resume (issues #117, #118).
+-- The schema for this migration is declared in src/database/mysql/startup/forward.rs,
+-- because MySQL commits each DDL statement implicitly. There is no data to backfill:
+-- a new, empty ruphish_sending_hold table already means "resumed" for every existing
+-- campaign, so this file intentionally contains no statements.

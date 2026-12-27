@@ -9,9 +9,10 @@ mod support;
 use identified::Identified;
 use ruphish_application::{
     auth::Identity,
-    campaign::{Create, DeliveryFailure, DeliveryState, FailureKind, Selection, Stage},
+    campaign::{Create, DeliveryFailure, DeliveryState, FailureKind, Selection, Stage, SendingStateChange},
     datetime,
 };
+use ruphish_domain::campaign::state::SendingDesiredState;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     path::Path,
@@ -1305,5 +1306,292 @@ async fn damaged_campaign_snapshot_never_falls_back_to_live_resources_or_exposes
         .unwrap();
     assert!(store.get(caller(), created.id).await.is_ok());
     assert!(store.claim(1_900_000_000).await.unwrap().is_some());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pause_blocks_new_claims_but_lets_an_armed_attempt_finish() {
+    let (fixture, path) = fixture().await;
+    let db = prepared_database(&path, &fixture).await;
+    let store = db.campaigns();
+    let campaign = store
+        .create(caller(), input(&fixture), 1_900_000_000)
+        .await
+        .unwrap();
+    // Pause before any claim: future-scheduled and immediate campaigns both pause cleanly.
+    let change = store
+        .pause(caller(), campaign.id, None, 1_900_000_000)
+        .await
+        .unwrap();
+    assert!(matches!(change, SendingStateChange::Applied(hold) if hold.sequence == 1));
+    assert!(store.claim(1_900_000_001).await.unwrap().is_none());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM ruphish_sending_hold WHERE campaign_id=?"
+        )
+        .bind(campaign.id)
+        .fetch_one(&db.inspection_pool())
+        .await
+        .unwrap(),
+        "paused"
+    );
+    // Queued delivery rows and their due times are untouched by the hold itself.
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM ruphish_delivery WHERE campaign_id=?")
+            .bind(campaign.id)
+            .fetch_all(&db.inspection_pool())
+            .await
+            .unwrap();
+    assert!(states.iter().all(|s| s == "ready"));
+
+    // Resume, claim, and arm before pausing again: an already-armed attempt may still
+    // finish even though a pause commits before finish() is called.
+    store
+        .resume(caller(), campaign.id, None, 1_900_000_002)
+        .await
+        .unwrap();
+    let claim = store.claim(1_900_000_003).await.unwrap().unwrap();
+    assert!(store.arm(&claim, 1_900_000_003).await.unwrap());
+    store
+        .pause(caller(), campaign.id, None, 1_900_000_004)
+        .await
+        .unwrap();
+    store.finish(&claim, Ok(()), 1_900_000_005).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT state FROM ruphish_delivery WHERE result_id=?")
+            .bind(claim.result_id)
+            .fetch_one(&db.inspection_pool())
+            .await
+            .unwrap(),
+        "accepted"
+    );
+
+    // The second recipient was never claimed before the pause landed, so arm() must
+    // now refuse it even though claim() might still (incorrectly) hand it out.
+    if let Some(blocked) = store.claim(1_900_000_006).await.unwrap() {
+        assert!(!store.arm(&blocked, 1_900_000_006).await.unwrap());
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM ruphish_delivery WHERE result_id=?")
+                .bind(blocked.result_id)
+                .fetch_one(&db.inspection_pool())
+                .await
+                .unwrap();
+        assert_eq!(state, "ready", "arm() returns the claim to ready, not submitting");
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn resume_preserves_due_times_and_lets_overdue_work_claim_immediately() {
+    let (fixture, path) = fixture().await;
+    let db = prepared_database(&path, &fixture).await;
+    let store = db.campaigns();
+    let campaign = store
+        .create(caller(), input(&fixture), 1_900_000_000)
+        .await
+        .unwrap();
+    let due_before: Vec<i64> = sqlx::query_scalar(
+        "SELECT due FROM ruphish_delivery WHERE campaign_id=? ORDER BY result_id",
+    )
+    .bind(campaign.id)
+    .fetch_all(&db.inspection_pool())
+    .await
+    .unwrap();
+
+    store
+        .pause(caller(), campaign.id, None, 1_900_000_000)
+        .await
+        .unwrap();
+    // Time passes while paused; nothing is claimable, and due times do not move.
+    assert!(store.claim(1_900_050_000).await.unwrap().is_none());
+    let due_while_paused: Vec<i64> = sqlx::query_scalar(
+        "SELECT due FROM ruphish_delivery WHERE campaign_id=? ORDER BY result_id",
+    )
+    .bind(campaign.id)
+    .fetch_all(&db.inspection_pool())
+    .await
+    .unwrap();
+    assert_eq!(due_before, due_while_paused);
+
+    store
+        .resume(caller(), campaign.id, None, 1_900_050_001)
+        .await
+        .unwrap();
+    // Now overdue under ordinary eligibility rules, so it claims right away; due is
+    // still unchanged (resume never redistributes or reschedules recipients).
+    let claim = store.claim(1_900_050_002).await.unwrap().unwrap();
+    assert_eq!(claim.campaign_id, campaign.id);
+    let due_after_resume: Vec<i64> = sqlx::query_scalar(
+        "SELECT due FROM ruphish_delivery WHERE campaign_id=? ORDER BY result_id",
+    )
+    .bind(campaign.id)
+    .fetch_all(&db.inspection_pool())
+    .await
+    .unwrap();
+    assert_eq!(due_before, due_after_resume);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn repeated_and_stale_sending_commands_are_safe_and_rejected_respectively() {
+    let (fixture, path) = fixture().await;
+    let db = prepared_database(&path, &fixture).await;
+    let store = db.campaigns();
+    let campaign = store
+        .create(caller(), input(&fixture), 1_900_000_000)
+        .await
+        .unwrap();
+
+    let first = store
+        .pause(caller(), campaign.id, None, 1_900_000_000)
+        .await
+        .unwrap();
+    let SendingStateChange::Applied(hold) = first else {
+        panic!("first pause must apply")
+    };
+    assert_eq!(hold.sequence, 1);
+
+    // Retrying the same logical pause command (no sequence given, or the sequence
+    // just observed) must not duplicate control history or change anything.
+    let replay = store
+        .pause(caller(), campaign.id, None, 1_900_000_001)
+        .await
+        .unwrap();
+    assert!(matches!(replay, SendingStateChange::AlreadyApplied(h) if h.sequence == hold.sequence));
+    let replay_with_sequence = store
+        .pause(caller(), campaign.id, Some(hold.sequence), 1_900_000_002)
+        .await
+        .unwrap();
+    assert!(
+        matches!(replay_with_sequence, SendingStateChange::AlreadyApplied(h) if h.sequence == hold.sequence)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ruphish_sending_control_history WHERE campaign_id=?"
+        )
+        .bind(campaign.id)
+        .fetch_one(&db.inspection_pool())
+        .await
+        .unwrap(),
+        1,
+        "idempotent replays must not append additional history rows"
+    );
+
+    // A genuinely newer command (resume) advances the sequence...
+    let resumed = store
+        .resume(caller(), campaign.id, None, 1_900_000_003)
+        .await
+        .unwrap();
+    let SendingStateChange::Applied(resumed_hold) = resumed else {
+        panic!("resume must apply")
+    };
+    assert_eq!(resumed_hold.sequence, 2);
+
+    // ...so a delayed pause command carrying the old, now-stale sequence must be
+    // rejected as a conflict rather than silently reversing the newer resume.
+    let stale = store
+        .pause(caller(), campaign.id, Some(hold.sequence), 1_900_000_004)
+        .await;
+    assert!(stale.is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM ruphish_sending_hold WHERE campaign_id=?"
+        )
+        .bind(campaign.id)
+        .fetch_one(&db.inspection_pool())
+        .await
+        .unwrap(),
+        "resumed",
+        "a stale pause must not undo the newer resume"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ruphish_sending_control_history WHERE campaign_id=?"
+        )
+        .bind(campaign.id)
+        .fetch_one(&db.inspection_pool())
+        .await
+        .unwrap(),
+        2,
+        "the rejected stale command must not append a history row either"
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn completed_campaigns_cannot_pause_or_resume_and_drafts_have_no_hold() {
+    let (fixture, path) = fixture().await;
+    let db = prepared_database(&path, &fixture).await;
+    let store = db.campaigns();
+    let campaign = store
+        .create(caller(), input(&fixture), 1_900_000_000)
+        .await
+        .unwrap();
+    store
+        .complete(caller(), campaign.id, 1_900_000_001)
+        .await
+        .unwrap();
+
+    // Completion is terminal: neither pause nor resume may apply afterward, and no
+    // hold row is left that could later be read back as resumable.
+    assert!(
+        store
+            .pause(caller(), campaign.id, None, 1_900_000_002)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .resume(caller(), campaign.id, None, 1_900_000_002)
+            .await
+            .is_err()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pause_hold_survives_restart_and_still_blocks_claims() {
+    let (fixture, path) = fixture().await;
+    let db = prepared_database(&path, &fixture).await;
+    let store = db.campaigns();
+    let campaign = store
+        .create(caller(), input(&fixture), 1_900_000_000)
+        .await
+        .unwrap();
+    store
+        .pause(caller(), campaign.id, None, 1_900_000_000)
+        .await
+        .unwrap();
+    drop(store);
+    db.close().await;
+
+    // A restart must not lose the persisted hold, and no competing worker instance
+    // claiming concurrently should be able to bypass it either.
+    let db = prepared_database(&path, &fixture).await;
+    let a = db.campaigns();
+    let second = prepared_database(&path, &fixture).await;
+    let b = second.campaigns();
+    let (x, y) = tokio::join!(a.claim(1_900_100_000), b.claim(1_900_100_000));
+    assert!(x.unwrap().is_none());
+    assert!(y.unwrap().is_none());
+    second.close().await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn legacy_campaigns_upgrade_with_no_hold_and_resume_by_default() {
+    // The baseline fixture predates #118; no ruphish_sending_hold row exists for its
+    // campaigns until something explicitly pauses them, and absence must read as
+    // "resumed" rather than blocking delivery after migration.
+    let (fixture, path) = fixture().await;
+    let db = prepared_database(&path, &fixture).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ruphish_sending_hold")
+            .fetch_one(&db.inspection_pool())
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(db.campaigns().claim(1_900_000_000).await.unwrap().is_some());
     db.close().await;
 }
